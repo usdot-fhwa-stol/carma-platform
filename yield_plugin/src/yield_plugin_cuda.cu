@@ -20,6 +20,8 @@
 #include <float.h>
 #include <stdexcept>
 #include <algorithm>
+#include <cstring>
+#include <mutex>
 #include <string>
 
 namespace yield_plugin
@@ -167,6 +169,58 @@ __global__ void collision_kernel(
 // Host wrapper
 // ---------------------------------------------------------------------------
 
+namespace
+{
+
+// Buffers and stream reused by every call. Each blocking CUDA call can wait a
+// full GPU time slice when another process (e.g. a simulator) is using the GPU,
+// so a check is kept to one upload, one kernel and one download queued on a
+// private stream, followed by a single wait.
+struct CudaWorkspace
+{
+  std::mutex   mutex;              // planning callbacks may run on a multi-threaded executor
+  cudaStream_t stream = nullptr;
+  char*        host   = nullptr;   // pinned (page-locked) host buffer: lets copies be queued without blocking
+  char*        device = nullptr;   // device buffer with the same layout as host
+  size_t       capacity = 0;       // bytes, same for both buffers
+
+  // 64 KiB holds the ego trajectory plus roughly 100 objects, so the warmup call
+  // normally allocates everything and later calls never allocate.
+  static constexpr size_t kMinCapacity = 64 * 1024;
+
+  void reserve(size_t bytes)
+  {
+    if (stream == nullptr) {
+      // Non-blocking: this stream never waits on (or holds up) work queued on the default stream
+      CUDA_CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+    }
+    if (bytes <= capacity) {
+      return;
+    }
+    // Rare (more objects than any earlier call): free and reallocate both buffers.
+    // Doubling keeps reallocations few if the object count keeps growing.
+    const size_t new_capacity = std::max({bytes, 2 * capacity, kMinCapacity});
+    cudaFreeHost(host);
+    cudaFree(device);
+    host = nullptr;
+    device = nullptr;
+    capacity = 0;
+    CUDA_CHECK(cudaMallocHost(&host, new_capacity));
+    CUDA_CHECK(cudaMalloc(&device, new_capacity));
+    capacity = new_capacity;
+  }
+};
+
+// Deliberately never destroyed: freeing CUDA memory during static destruction can
+// crash once the CUDA runtime has been unloaded. The driver releases it at process exit.
+CudaWorkspace& workspace()
+{
+  static CudaWorkspace* const ws = new CudaWorkspace();
+  return *ws;
+}
+
+}  // namespace
+
 std::vector<CudaCollisionResult> cuda_check_all_collisions(
   const std::vector<CudaPoint>& ego_pts,
   const std::vector<CudaPoint>& obs_pts_flat,
@@ -186,89 +240,96 @@ std::vector<CudaCollisionResult> cuda_check_all_collisions(
   const int total_obs    = static_cast<int>(obs_pts_flat.size());
   const int max_obs_size = *std::max_element(obs_sizes.begin(), obs_sizes.end());
 
-  // Flatten SoA (structure of array) for ego
-  std::vector<float> h_ego_x(n_ego), h_ego_y(n_ego), h_ego_t(n_ego);
+  // A segment needs two points. With fewer, no object can collide, and the grid's
+  // y dimension below would be 0, which CUDA rejects ("invalid configuration argument").
+  if (max_obs_size < 2) {
+    return results;
+  }
+
+  // Everything travels in one buffer of 4-byte words, so it takes one upload:
+  // [ego_x | ego_y | ego_t | obs_x | obs_y | obs_t | out_t | obs_offsets | obs_sizes]
+  // The *_at values below are word indices into that buffer. obs_offsets and
+  // obs_sizes are ints stored in the same buffer (same size as a float).
+  static_assert(sizeof(float) == 4 && sizeof(int) == 4, "packed layout assumes 4-byte float and int");
+  const size_t ego_x_at   = 0;
+  const size_t ego_y_at   = ego_x_at + n_ego;
+  const size_t ego_t_at   = ego_y_at + n_ego;
+  const size_t obs_x_at   = ego_t_at + n_ego;
+  const size_t obs_y_at   = obs_x_at + total_obs;
+  const size_t obs_t_at   = obs_y_at + total_obs;
+  const size_t out_at     = obs_t_at + total_obs;
+  const size_t offsets_at = out_at + n_objects;
+  const size_t sizes_at   = offsets_at + n_objects;
+  const size_t total_bytes = (sizes_at + n_objects) * sizeof(float);
+
+  // The buffers are shared by all calls, so the lock is held until the results are read below
+  CudaWorkspace& ws = workspace();
+  std::lock_guard<std::mutex> lock(ws.mutex);
+  ws.reserve(total_bytes);
+
+  // Fill the pinned buffer directly. It is safe to overwrite: the previous call
+  // waited for its upload and download to finish before returning.
+  float* const host_words = reinterpret_cast<float*>(ws.host);
   for (int i = 0; i < n_ego; ++i) {
-    h_ego_x[i] = ego_pts[i].x;
-    h_ego_y[i] = ego_pts[i].y;
-    h_ego_t[i] = ego_pts[i].t;
+    host_words[ego_x_at + i] = ego_pts[i].x;
+    host_words[ego_y_at + i] = ego_pts[i].y;
+    host_words[ego_t_at + i] = ego_pts[i].t;
   }
-
-  // Flatten SoA (structure of array) for obstacles
-  std::vector<float> h_obs_x(total_obs), h_obs_y(total_obs), h_obs_t(total_obs);
   for (int i = 0; i < total_obs; ++i) {
-    h_obs_x[i] = obs_pts_flat[i].x;
-    h_obs_y[i] = obs_pts_flat[i].y;
-    h_obs_t[i] = obs_pts_flat[i].t;
+    host_words[obs_x_at + i] = obs_pts_flat[i].x;
+    host_words[obs_y_at + i] = obs_pts_flat[i].y;
+    host_words[obs_t_at + i] = obs_pts_flat[i].t;
   }
+  std::fill(host_words + out_at, host_words + out_at + n_objects, FLT_MAX);  // "no collision"
+  std::memcpy(host_words + offsets_at, obs_offsets.data(), n_objects * sizeof(int));
+  std::memcpy(host_words + sizes_at,   obs_sizes.data(),   n_objects * sizeof(int));
 
-  // Output initialised to "no collision"
-  std::vector<float> h_out_t(n_objects, FLT_MAX);
+  float* const device_words = reinterpret_cast<float*>(ws.device);
 
-  // Device allocations
-  float *d_ego_x{}, *d_ego_y{}, *d_ego_t{};
-  float *d_obs_x{}, *d_obs_y{}, *d_obs_t{};
-  int   *d_obs_offsets{}, *d_obs_sizes{};
-  float *d_out_t{};
-
-  auto free_all = [&]() noexcept {
-    cudaFree(d_ego_x);   cudaFree(d_ego_y);   cudaFree(d_ego_t);
-    cudaFree(d_obs_x);   cudaFree(d_obs_y);   cudaFree(d_obs_t);
-    cudaFree(d_obs_offsets); cudaFree(d_obs_sizes);
-    cudaFree(d_out_t);
-  };
+  // 16×16 tile; z-dim = one slice per object
+  constexpr int TILE = 16;
+  const dim3 block(TILE, TILE, 1);
+  const dim3 grid(
+    static_cast<unsigned>((n_ego - 1   + TILE - 1) / TILE),
+    static_cast<unsigned>((max_obs_size - 1 + TILE - 1) / TILE),
+    static_cast<unsigned>(n_objects));
 
   try {
-    CUDA_CHECK(cudaMalloc(&d_ego_x, n_ego    * sizeof(float)));
-    CUDA_CHECK(cudaMalloc(&d_ego_y, n_ego    * sizeof(float)));
-    CUDA_CHECK(cudaMalloc(&d_ego_t, n_ego    * sizeof(float)));
-    CUDA_CHECK(cudaMalloc(&d_obs_x, total_obs * sizeof(float)));
-    CUDA_CHECK(cudaMalloc(&d_obs_y, total_obs * sizeof(float)));
-    CUDA_CHECK(cudaMalloc(&d_obs_t, total_obs * sizeof(float)));
-    CUDA_CHECK(cudaMalloc(&d_obs_offsets, n_objects * sizeof(int)));
-    CUDA_CHECK(cudaMalloc(&d_obs_sizes,   n_objects * sizeof(int)));
-    CUDA_CHECK(cudaMalloc(&d_out_t,       n_objects * sizeof(float)));
+    // Queue upload, kernel and download; the stream runs them in order on the GPU,
+    // so the CPU waits only once, at the end. Because the source is pinned memory,
+    // this copy is only queued here and the call returns immediately.
+    CUDA_CHECK(cudaMemcpyAsync(ws.device, ws.host, total_bytes, cudaMemcpyHostToDevice, ws.stream));
 
-    CUDA_CHECK(cudaMemcpy(d_ego_x, h_ego_x.data(), n_ego * sizeof(float), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_ego_y, h_ego_y.data(), n_ego * sizeof(float), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_ego_t, h_ego_t.data(), n_ego * sizeof(float), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_obs_x, h_obs_x.data(), total_obs * sizeof(float), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_obs_y, h_obs_y.data(), total_obs * sizeof(float), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_obs_t, h_obs_t.data(), total_obs * sizeof(float), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_obs_offsets, obs_offsets.data(), n_objects * sizeof(int), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_obs_sizes,   obs_sizes.data(),   n_objects * sizeof(int), cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(d_out_t,  h_out_t.data(), n_objects * sizeof(float), cudaMemcpyHostToDevice));
-
-    // 16×16 tile; z-dim = one slice per object
-    constexpr int TILE = 16;
-    const dim3 block(TILE, TILE, 1);
-    const dim3 grid(
-      static_cast<unsigned>((n_ego - 1   + TILE - 1) / TILE),
-      static_cast<unsigned>((max_obs_size - 1 + TILE - 1) / TILE),
-      static_cast<unsigned>(n_objects));
-
-    collision_kernel<<<grid, block>>>(
-      d_ego_x, d_ego_y, d_ego_t, n_ego,
-      d_obs_x, d_obs_y, d_obs_t,
-      d_obs_offsets, d_obs_sizes,
+    collision_kernel<<<grid, block, 0, ws.stream>>>(
+      device_words + ego_x_at, device_words + ego_y_at, device_words + ego_t_at, n_ego,
+      device_words + obs_x_at, device_words + obs_y_at, device_words + obs_t_at,
+      reinterpret_cast<const int*>(device_words + offsets_at),
+      reinterpret_cast<const int*>(device_words + sizes_at),
       collision_radius * collision_radius,
       n_objects,
-      d_out_t);
-
+      device_words + out_at);
+    // Catches a rejected launch (e.g. an invalid grid); errors while the kernel
+    // runs are reported by cudaStreamSynchronize below.
     CUDA_CHECK(cudaGetLastError());
-    CUDA_CHECK(cudaDeviceSynchronize());
 
-    CUDA_CHECK(cudaMemcpy(h_out_t.data(), d_out_t, n_objects * sizeof(float), cudaMemcpyDeviceToHost));
+    // Only the per-object results come back
+    CUDA_CHECK(cudaMemcpyAsync(host_words + out_at, device_words + out_at, n_objects * sizeof(float),
+                               cudaMemcpyDeviceToHost, ws.stream));
+
+    // The only wait: returns once upload, kernel and download have all run. With
+    // blocking sync (see cuda_is_available) the thread sleeps here instead of spinning.
+    CUDA_CHECK(cudaStreamSynchronize(ws.stream));
   } catch (...) {
-    free_all();
+    // Let queued work finish before the buffers are reused by the next call
+    cudaStreamSynchronize(ws.stream);
     throw;
   }
-  free_all();
 
+  // out_t still at FLT_MAX means no segment pair of that object came within the radius
   for (int k = 0; k < n_objects; ++k) {
-    if (h_out_t[k] < FLT_MAX) {
+    if (host_words[out_at + k] < FLT_MAX) {
       results[k].has_collision    = true;
-      results[k].collision_t_norm = h_out_t[k];
+      results[k].collision_t_norm = host_words[out_at + k];
     }
   }
   return results;
@@ -276,9 +337,30 @@ std::vector<CudaCollisionResult> cuda_check_all_collisions(
 
 bool cuda_is_available()
 {
-  int count = 0;
-  cudaError_t err = cudaGetDeviceCount(&count);
-  return (err == cudaSuccess && count > 0);
+  // Checked once per process. This runs before anything else touches CUDA, which
+  // is when the wait mode has to be chosen: it applies when the context is created.
+  static const bool available = [] {
+    int count = 0;
+    if (cudaGetDeviceCount(&count) != cudaSuccess || count == 0) {
+      cudaGetLastError();  // clear the error so a later cudaGetLastError() does not report it
+      return false;
+    }
+    // Sleep while waiting for the GPU instead of spinning a CPU core
+    cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);
+    cudaGetLastError();  // as above, in case another component already created the context
+    return true;
+  }();
+  return available;
+}
+
+bool cuda_uses_blocking_sync()
+{
+  unsigned int flags = 0;
+  if (cudaGetDeviceFlags(&flags) != cudaSuccess) {
+    cudaGetLastError();
+    return false;
+  }
+  return (flags & cudaDeviceScheduleMask) == cudaDeviceScheduleBlockingSync;
 }
 
 }  // namespace yield_plugin
