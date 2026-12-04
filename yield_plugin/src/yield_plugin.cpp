@@ -1114,6 +1114,13 @@ namespace yield_plugin
         continue;
       }
 
+      // A segment needs two points. When only the last prediction is on the route the
+      // object cannot collide (the CPU path also finds no collision), so it is not sent to the GPU.
+      if (static_cast<int>(pred_list.size()) - on_route_idx < 2) {
+        consecutive_clearance_count_for_obstacles_[obj.id] = 0;
+        continue;
+      }
+
       // Pack the on-route portion of the prediction into the flat obstacle buffer.
       obs_offsets.push_back(static_cast<int>(obs_flat.size()));
       int count = 0;
