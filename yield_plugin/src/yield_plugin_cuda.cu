@@ -191,11 +191,14 @@ struct CudaWorkspace
   void reserve(size_t bytes)
   {
     if (stream == nullptr) {
+      // Non-blocking: this stream never waits on (or holds up) work queued on the default stream
       CUDA_CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
     }
     if (bytes <= capacity) {
       return;
     }
+    // Rare (more objects than any earlier call): free and reallocate both buffers.
+    // Doubling keeps reallocations few if the object count keeps growing.
     const size_t new_capacity = std::max({bytes, 2 * capacity, kMinCapacity});
     cudaFreeHost(host);
     cudaFree(device);
@@ -243,8 +246,10 @@ std::vector<CudaCollisionResult> cuda_check_all_collisions(
     return results;
   }
 
-  // Everything travels in one buffer of 4-byte words:
+  // Everything travels in one buffer of 4-byte words, so it takes one upload:
   // [ego_x | ego_y | ego_t | obs_x | obs_y | obs_t | out_t | obs_offsets | obs_sizes]
+  // The *_at values below are word indices into that buffer. obs_offsets and
+  // obs_sizes are ints stored in the same buffer (same size as a float).
   static_assert(sizeof(float) == 4 && sizeof(int) == 4, "packed layout assumes 4-byte float and int");
   const size_t ego_x_at   = 0;
   const size_t ego_y_at   = ego_x_at + n_ego;
@@ -257,10 +262,13 @@ std::vector<CudaCollisionResult> cuda_check_all_collisions(
   const size_t sizes_at   = offsets_at + n_objects;
   const size_t total_bytes = (sizes_at + n_objects) * sizeof(float);
 
+  // The buffers are shared by all calls, so the lock is held until the results are read below
   CudaWorkspace& ws = workspace();
   std::lock_guard<std::mutex> lock(ws.mutex);
   ws.reserve(total_bytes);
 
+  // Fill the pinned buffer directly. It is safe to overwrite: the previous call
+  // waited for its upload and download to finish before returning.
   float* const host_words = reinterpret_cast<float*>(ws.host);
   for (int i = 0; i < n_ego; ++i) {
     host_words[ego_x_at + i] = ego_pts[i].x;
@@ -288,7 +296,8 @@ std::vector<CudaCollisionResult> cuda_check_all_collisions(
 
   try {
     // Queue upload, kernel and download; the stream runs them in order on the GPU,
-    // so the CPU waits only once, at the end.
+    // so the CPU waits only once, at the end. Because the source is pinned memory,
+    // this copy is only queued here and the call returns immediately.
     CUDA_CHECK(cudaMemcpyAsync(ws.device, ws.host, total_bytes, cudaMemcpyHostToDevice, ws.stream));
 
     collision_kernel<<<grid, block, 0, ws.stream>>>(
@@ -299,10 +308,16 @@ std::vector<CudaCollisionResult> cuda_check_all_collisions(
       collision_radius * collision_radius,
       n_objects,
       device_words + out_at);
+    // Catches a rejected launch (e.g. an invalid grid); errors while the kernel
+    // runs are reported by cudaStreamSynchronize below.
     CUDA_CHECK(cudaGetLastError());
 
+    // Only the per-object results come back
     CUDA_CHECK(cudaMemcpyAsync(host_words + out_at, device_words + out_at, n_objects * sizeof(float),
                                cudaMemcpyDeviceToHost, ws.stream));
+
+    // The only wait: returns once upload, kernel and download have all run. With
+    // blocking sync (see cuda_is_available) the thread sleeps here instead of spinning.
     CUDA_CHECK(cudaStreamSynchronize(ws.stream));
   } catch (...) {
     // Let queued work finish before the buffers are reused by the next call
@@ -310,6 +325,7 @@ std::vector<CudaCollisionResult> cuda_check_all_collisions(
     throw;
   }
 
+  // out_t still at FLT_MAX means no segment pair of that object came within the radius
   for (int k = 0; k < n_objects; ++k) {
     if (host_words[out_at + k] < FLT_MAX) {
       results[k].has_collision    = true;
