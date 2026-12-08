@@ -20,6 +20,7 @@
 #include <float.h>
 #include <stdexcept>
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -188,6 +189,10 @@ struct CudaWorkspace
   // normally allocates everything and later calls never allocate.
   static constexpr size_t kMinCapacity = 64 * 1024;
 
+  // 128 times kMinCapacity: far more than any real scene needs. Doubling stops
+  // here, and growing past it logs a warning.
+  static constexpr size_t kWarnCapacity = 8 * 1024 * 1024;
+
   void reserve(size_t bytes)
   {
     if (stream == nullptr) {
@@ -198,8 +203,16 @@ struct CudaWorkspace
       return;
     }
     // Rare (more objects than any earlier call): free and reallocate both buffers.
-    // Doubling keeps reallocations few if the object count keeps growing.
-    const size_t new_capacity = std::max({bytes, 2 * capacity, kMinCapacity});
+    // Doubling keeps reallocations few if the object count keeps growing. It is
+    // capped at kWarnCapacity, so a request beyond that gets exactly what it needs.
+    const size_t new_capacity = std::max({bytes, std::min({2 * capacity, kWarnCapacity}), kMinCapacity});
+    if (new_capacity > kWarnCapacity) {
+      // This library has no ROS dependency, so the warning goes to stderr
+      std::fprintf(stderr,
+        "[WARN] [yield_plugin]: GPU collision buffers growing to %zu KiB, above the expected "
+        "maximum of %zu KiB. Check how many objects and predicted states are being checked.\n",
+        (new_capacity + 1023) / 1024, kWarnCapacity / 1024);
+    }
     cudaFreeHost(host);
     cudaFree(device);
     host = nullptr;
