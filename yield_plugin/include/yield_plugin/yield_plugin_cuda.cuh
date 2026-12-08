@@ -46,6 +46,11 @@ struct CudaCollisionResult
  * minimum falls within collision_radius.  Each object is assigned one result
  * holding the *earliest* collision found across all segment pairs.
  *
+ * GPU buffers and the CUDA stream are allocated on the first call and reused, so
+ * a call is one upload, one kernel launch and one download with a single wait.
+ * Calls are serialised by an internal mutex. An object with fewer than two states
+ * has no segment and never collides.
+ *
  * @param ego_pts         Ego trajectory points, normalised timestamps.
  * @param obs_pts_flat    All objects' predicted states concatenated.
  * @param obs_offsets     obs_offsets[k] = start index in obs_pts_flat for object k.
@@ -62,6 +67,12 @@ std::vector<CudaCollisionResult> cuda_check_all_collisions(
 
 // Returns true when at least one CUDA device is reachable with a driver that
 // matches the compiled runtime.  Safe to call from plain C++ translation units.
+// The result is computed once per process. The first call also makes threads sleep
+// while waiting for the GPU instead of spinning, so it must run before any other
+// CUDA call in the process.
 bool cuda_is_available();
+
+// Returns true when threads waiting for the GPU sleep (blocking sync) rather than spin.
+bool cuda_uses_blocking_sync();
 
 }  // namespace yield_plugin
