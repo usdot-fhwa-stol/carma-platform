@@ -1,0 +1,21 @@
+# network_v2x_mqtt_node parameters
+
+# MQTT broker endpoint (EC2 host or localhost for Docker testing)
+broker_address: "localhost"
+broker_port: 1883
+
+# Client identifier (empty string lets Mosquitto auto-generate one)
+client_id: "carma_network_v2x_mqtt"
+
+# Authentication (leave username empty for anonymous brokers)
+username: "mqtt_user"
+password: ""
+
+# MQTT transport settings
+qos: 0
+keepalive_sec: 60
+reconnect_interval_sec: 5
+
+# MQTT topics for signed UPER V2X messages
+mqtt_publish_topic: "carma/v2x/outbound"
+mqtt_subscribe_topic: "carma/v2x/inbound"
