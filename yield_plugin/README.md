@@ -215,6 +215,9 @@ These are covered by [test/test_collision_cuda_benchmark.cpp](test/test_collisio
 
 ## Key Parameters
 
+The node rejects configuration if either `vehicle_acceleration_limit` or
+`vehicle_deceleration_limit` is non-finite, zero, or negative.
+
 | Parameter | Default | Description |
 |---|---|---|
 | `intervehicle_collision_distance_in_m` | 6.0 m | Radius for collision detection |
