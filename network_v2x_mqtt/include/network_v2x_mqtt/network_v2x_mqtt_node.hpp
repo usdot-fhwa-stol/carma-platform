@@ -62,9 +62,13 @@ public:
   bool is_mqtt_connected() const { return mqtt_connected_.load(); }
 
   /**
-   * @brief Returns a copy of the active node configuration.
+   * @brief Returns a thread-safe copy of the active node configuration.
    */
-  Config get_config() const { return config_; }
+  Config get_config() const
+  {
+    std::lock_guard<std::mutex> lock(config_mutex_);
+    return config_;
+  }
 
   // Lifecycle overrides
   carma_ros2_utils::CallbackReturn handle_on_configure(
@@ -79,6 +83,9 @@ public:
     const rclcpp_lifecycle::State & prev_state) override;
 
 private:
+  // Config validation
+  static bool validate_config(const Config & cfg, std::string & error_reason);
+
   // MQTT client lifecycle helpers
   bool connect_mqtt();
   void disconnect_mqtt();
@@ -86,20 +93,25 @@ private:
 
   // Mosquitto static callback trampolines
   static void on_connect_cb(struct mosquitto * mosq, void * userdata, int rc);
-  static void on_disconnect_cb(struct mosquitto * mosq, void * userdata, int rc);
+  static void on_disconnect_cb(
+    struct mosquitto * mosq, void * userdata, int rc);
   static void on_message_cb(
-    struct mosquitto * mosq, void * userdata, const struct mosquitto_message * msg);
+    struct mosquitto * mosq, void * userdata,
+    const struct mosquitto_message * msg);
 
   // Instance-level MQTT handlers
-  void handle_connect(int rc);
+  void handle_connect(struct mosquitto * mosq, int rc);
   void handle_disconnect(int rc);
   void handle_message(const struct mosquitto_message * msg);
 
   // ROS 2 interfaces
   carma_ros2_utils::SubPtr<std_msgs::msg::String> outbound_uper_sub_;
   carma_ros2_utils::PubPtr<std_msgs::msg::String> inbound_uper_pub_;
+  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr
+    param_callback_handle_;
 
-  // Configuration
+  // Configuration (guarded by config_mutex_; never acquire mqtt_mutex_ in MQTT callbacks)
+  mutable std::mutex config_mutex_;
   Config config_;
 
   // Mosquitto client state
@@ -108,7 +120,8 @@ private:
   std::atomic<bool> mqtt_connected_{false};
 
   // Thread-safe reference count for mosquitto_lib_init / mosquitto_lib_cleanup
-  static std::atomic<int> lib_ref_count_;
+  static std::mutex lib_mutex_;
+  static int lib_ref_count_;
 };
 
 }  // namespace network_v2x_mqtt

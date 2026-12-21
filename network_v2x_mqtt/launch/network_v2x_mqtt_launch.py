@@ -20,9 +20,10 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import ComposableNodeContainer
 from launch_ros.descriptions import ComposableNode
+from launch_ros.substitutions import FindPackageShare
 
 
 def generate_launch_description():
@@ -63,10 +64,11 @@ def generate_launch_description():
 
     carma_cloud_client_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
-            os.path.join(
-                get_package_share_directory('carma_cloud_client'),
-                'launch/carma_cloud_client_launch.py',
-            )
+            PathJoinSubstitution([
+                FindPackageShare('carma_cloud_client'),
+                'launch',
+                'carma_cloud_client_launch.py',
+            ])
         ),
         condition=IfCondition(LaunchConfiguration('include_carma_cloud_client')),
     )

@@ -9,7 +9,7 @@ client_id: "carma_network_v2x_mqtt"
 
 # Authentication (leave username empty for anonymous brokers)
 username: "mqtt_user"
-password: ""
+password: "123"
 
 # MQTT transport settings
 qos: 0
