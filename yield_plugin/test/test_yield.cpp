@@ -16,6 +16,7 @@
 
 #include <yield_plugin/yield_plugin.hpp>
 #include <yield_plugin/yield_plugin_node.hpp>
+#include <gtest/gtest.h>
 #include <rclcpp/rclcpp.hpp>
 #include <carma_wm/CARMAWorldModel.hpp>
 #include <math.h>
@@ -389,6 +390,23 @@ TEST(YieldPluginTest, CorrectedInitialSpeedRecoversCrossingCollision)
   EXPECT_EQ(upstream, upstream_before);
 }
 
+TEST(YieldPluginTest, RejectsInvalidVehicleLimitsAtConfiguration)
+{
+  for (const auto* parameter : {"vehicle_acceleration_limit", "vehicle_deceleration_limit"})
+  {
+    for (const double value : {0.0, -1.0, std::numeric_limits<double>::infinity(),
+                               std::numeric_limits<double>::quiet_NaN()})
+    {
+      SCOPED_TRACE(parameter);
+      SCOPED_TRACE(value);
+      rclcpp::NodeOptions options;
+      options.append_parameter_override(parameter, value);
+      auto node = std::make_shared<YieldPluginNode>(options);
+      EXPECT_EQ(node->on_configure_plugin(), carma_ros2_utils::CallbackReturn::FAILURE);
+    }
+  }
+}
+
 TEST(YieldPluginTest, CollisionCheckTrajectoryRejectsMalformedInput)
 {
   YieldPluginConfig config;
@@ -606,7 +624,7 @@ TEST(YieldPluginTest, test_update_traj)
   rw_objs.push_back(rwo_1);
 
   carma_planning_msgs::msg::TrajectoryPlan tp_new =
-    plugin.update_traj_for_object(tp, rw_objs, 10.0);
+    plugin.update_traj_for_object(tp, rw_objs, 10.0, 10.0);
 
   EXPECT_EQ(7, tp.trajectory_points.size());
 }
