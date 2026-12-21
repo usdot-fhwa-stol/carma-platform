@@ -16,7 +16,7 @@
 
 #pragma once
 
-#include <iostream>
+#include <ostream>
 #include <string>
 
 namespace network_v2x_mqtt
@@ -24,32 +24,33 @@ namespace network_v2x_mqtt
 
 struct Config
 {
-  std::string broker_address = "localhost";
-  int broker_port = 1883;
-  std::string client_id = "carma_network_v2x_mqtt";
-  std::string username = "";
-  std::string password = "";
-  int qos = 0;
-  int keepalive_sec = 60;
-  int reconnect_interval_sec = 5;
-  std::string mqtt_publish_topic = "carma/v2x/outbound";
-  std::string mqtt_subscribe_topic = "carma/v2x/inbound";
+  std::string broker_address{"localhost"};
+  int broker_port{8883};
+  std::string client_id{"carma_network_v2x_mqtt"};
+  std::string username;
+  std::string password;
+  std::string ca_cert_path;
+  int qos{1};
+  int keepalive_sec{60};
+  int reconnect_interval_sec{5};
+  std::string mqtt_publish_topic{"v2x/outbound"};
+  std::string mqtt_subscribe_topic{"v2x/inbound"};
 
-  friend std::ostream & operator<<(std::ostream & output, const Config & c)
+  friend std::ostream & operator<<(std::ostream & os, const Config & c)
   {
-    output << "network_v2x_mqtt::Config { " << std::endl
-           << "  broker_address: " << c.broker_address << std::endl
-           << "  broker_port: " << c.broker_port << std::endl
-           << "  client_id: " << c.client_id << std::endl
-           << "  username: " << (c.username.empty() ? "<anonymous>" : c.username) << std::endl
-           << "  password: " << (c.password.empty() ? "<unset>" : "<redacted>") << std::endl
-           << "  qos: " << c.qos << std::endl
-           << "  keepalive_sec: " << c.keepalive_sec << std::endl
-           << "  reconnect_interval_sec: " << c.reconnect_interval_sec << std::endl
-           << "  mqtt_publish_topic: " << c.mqtt_publish_topic << std::endl
-           << "  mqtt_subscribe_topic: " << c.mqtt_subscribe_topic << std::endl
-           << "}" << std::endl;
-    return output;
+    os << "Config { "
+       << "broker_address: " << c.broker_address
+       << ", broker_port: " << c.broker_port
+       << ", client_id: " << c.client_id
+       << ", username: " << (c.username.empty() ? "<none>" : c.username)
+       << ", ca_cert_path: " << (c.ca_cert_path.empty() ? "<disabled>" : c.ca_cert_path)
+       << ", qos: " << c.qos
+       << ", keepalive_sec: " << c.keepalive_sec
+       << ", reconnect_interval_sec: " << c.reconnect_interval_sec
+       << ", mqtt_publish_topic: " << c.mqtt_publish_topic
+       << ", mqtt_subscribe_topic: " << c.mqtt_subscribe_topic
+       << " }";
+    return os;
   }
 };
 

@@ -29,7 +29,7 @@ from launch_ros.substitutions import FindPackageShare
 def generate_launch_description():
     """Launch the network_v2x_mqtt_node, optionally alongside carma_cloud_client."""
     default_param_file = os.path.join(
-        get_package_share_directory('network_v2x_mqtt'), 'config/params.yaml'
+        get_package_share_directory('network_v2x_mqtt'), 'config', 'params.yaml'
     )
 
     param_file_arg = DeclareLaunchArgument(

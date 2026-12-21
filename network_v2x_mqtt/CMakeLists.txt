@@ -12,65 +12,68 @@
 # License for the specific language governing permissions and limitations under
 # the License.
 
-cmake_minimum_required(VERSION 3.5)
+cmake_minimum_required(VERSION 3.8)
 project(network_v2x_mqtt)
 
-# Declare carma package and check ROS version
-find_package(carma_cmake_common REQUIRED)
-carma_check_ros_version(2)
-carma_package()
+if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  add_compile_options(-Wall -Wextra -Wpedantic)
+endif()
 
-# Find dependencies using ament auto
-find_package(ament_cmake_auto REQUIRED)
-ament_auto_find_build_dependencies()
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(MOSQUITTO REQUIRED libmosquitto)
+find_package(ament_cmake REQUIRED)
+find_package(carma_ros2_utils REQUIRED)
+find_package(lifecycle_msgs REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(rclcpp_components REQUIRED)
+find_package(std_msgs REQUIRED)
+find_package(PahoMqttCpp REQUIRED)
 
-# Name build targets
-set(node_exec network_v2x_mqtt_node_exec)
-set(node_lib network_v2x_mqtt_node)
-
-# Includes
-include_directories(
-  include
-  ${MOSQUITTO_INCLUDE_DIRS}
+set(DEPENDENCIES
+  carma_ros2_utils
+  lifecycle_msgs
+  rclcpp
+  rclcpp_components
+  std_msgs
 )
 
-# Build
-ament_auto_add_library(${node_lib} SHARED
+add_library(${PROJECT_NAME}_core SHARED
   src/network_v2x_mqtt_node.cpp
 )
-
-ament_auto_add_executable(${node_exec}
-  src/main.cpp
+target_include_directories(${PROJECT_NAME}_core PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
 )
+ament_target_dependencies(${PROJECT_NAME}_core ${DEPENDENCIES})
+target_link_libraries(${PROJECT_NAME}_core PahoMqttCpp::paho-mqttpp3)
 
-# Register component
-rclcpp_components_register_nodes(${node_lib}
+rclcpp_components_register_nodes(${PROJECT_NAME}_core
   "network_v2x_mqtt::NetworkV2xMqttNode"
 )
 
-target_link_libraries(${node_lib}
-  ${MOSQUITTO_LIBRARIES}
-)
+add_executable(${PROJECT_NAME}_node src/main.cpp)
+target_link_libraries(${PROJECT_NAME}_node ${PROJECT_NAME}_core)
 
-target_link_libraries(${node_exec}
-  ${node_lib}
-  ${MOSQUITTO_LIBRARIES}
+install(TARGETS ${PROJECT_NAME}_core
+  ARCHIVE DESTINATION lib
+  LIBRARY DESTINATION lib
+  RUNTIME DESTINATION bin
 )
+install(TARGETS ${PROJECT_NAME}_node
+  DESTINATION lib/${PROJECT_NAME}
+)
+install(DIRECTORY config/ DESTINATION share/${PROJECT_NAME}/config)
+install(DIRECTORY launch/ DESTINATION share/${PROJECT_NAME}/launch)
 
-# Testing
 if(BUILD_TESTING)
-  find_package(ament_lint_auto REQUIRED)
-  ament_lint_auto_find_test_dependencies()
-
-  ament_add_gtest(test_network_v2x_mqtt test/test_network_v2x_mqtt_node.cpp)
-  ament_target_dependencies(test_network_v2x_mqtt ${${PROJECT_NAME}_FOUND_TEST_DEPENDS})
-  target_link_libraries(test_network_v2x_mqtt ${node_lib} ${MOSQUITTO_LIBRARIES})
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_network_v2x_mqtt_node test/test_network_v2x_mqtt_node.cpp)
+  target_link_libraries(test_network_v2x_mqtt_node ${PROJECT_NAME}_core)
 endif()
 
-# Install
-ament_auto_package(
-  INSTALL_TO_SHARE config launch
-)
+ament_export_include_directories(include)
+ament_export_libraries(${PROJECT_NAME}_core)
+ament_export_dependencies(${DEPENDENCIES})
+
+ament_package()

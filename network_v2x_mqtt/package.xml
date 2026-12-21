@@ -1,4 +1,5 @@
 <?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <!--
  Copyright (C) 2026 LEIDOS.
  Licensed under the Apache License, Version 2.0 (the "License"); you may not
@@ -14,28 +15,24 @@
 <package format="3">
   <name>network_v2x_mqtt</name>
   <version>1.0.0</version>
-  <description>ROS 2 lifecycle node acting as an MQTT client for signed V2X UPER messages in CARMA Platform.</description>
-
-  <maintainer email="carma@dot.gov">carma</maintainer>
-  <license>Apache 2.0</license>
+  <description>CARMA ROS 2 lifecycle node bridging V2X UPER messages over MQTT.</description>
+  <maintainer email="carma@dot.gov">CARMA Team</maintainer>
+  <license>Apache-2.0</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
-  <build_depend>carma_cmake_common</build_depend>
-  <build_depend>ament_cmake_auto</build_depend>
-  <build_depend>pkg-config</build_depend>
 
+  <depend>carma_ros2_utils</depend>
+  <depend>lifecycle_msgs</depend>
   <depend>rclcpp</depend>
   <depend>rclcpp_components</depend>
-  <depend>rclcpp_lifecycle</depend>
-  <depend>lifecycle_msgs</depend>
   <depend>std_msgs</depend>
-  <depend>carma_ros2_utils</depend>
+  <depend>libpaho-mqttpp-dev</depend>
 
-  <test_depend>ament_lint_auto</test_depend>
-  <test_depend>ament_cmake_gtest</test_depend>
-
+  <exec_depend>ament_index_python</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
+
+  <test_depend>ament_cmake_gtest</test_depend>
 
   <export>
     <build_type>ament_cmake</build_type>
