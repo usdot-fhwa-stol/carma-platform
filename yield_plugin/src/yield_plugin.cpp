@@ -27,6 +27,7 @@
 #include <trajectory_utils/trajectory_utils.hpp>
 #include <trajectory_utils/conversions/conversions.hpp>
 #include <sstream>
+#include <stdexcept>
 #include <carma_ros2_utils/carma_lifecycle_node.hpp>
 #include <Eigen/Core>
 #include <Eigen/Geometry>
@@ -708,7 +709,8 @@ namespace yield_plugin
       auto ego_seg_start = ego_trajectory.trajectory_points.at(i);
       auto ego_seg_end = ego_trajectory.trajectory_points.at(i + 1);
       double previous_distance = std::numeric_limits<double>::infinity();
-      for (size_t j = on_route_idx; j < object_predictions.size() - 1; j += iteration_stride)
+      bool past_ego_segment = false;
+      for (size_t j = on_route_idx; j < object_predictions.size() - 1 && !past_ego_segment; j += iteration_stride)
       {
         auto object_seg_start = object_predictions.at(j);
         auto object_seg_end = object_predictions.at(j + 1);
@@ -727,21 +729,15 @@ namespace yield_plugin
 
         // Linearly interpolate positions at a common timestamp for both trajectories
         double interp_ratio = (object_seg_start_time - ego_seg_start_time) / (ego_seg_end_time - ego_seg_start_time);
-        // if negative extrapolation, skip because car wouldn't go backwards
-        if (interp_ratio < 0)
+        // Predictions are time ordered. Skip earlier samples and stop at the
+        // first sample past this segment to avoid extrapolating at either end.
+        past_ego_segment = interp_ratio > 1.0;
+        if (interp_ratio < 0.0 || past_ego_segment)
         {
           RCLCPP_DEBUG_STREAM(nh_->get_logger(),
-            "Negative extrapolation, skipping this pair of points. object_seg_start_time: "
-            << std::to_string(object_seg_start_time) << ", ego_seg_start_time: "
-            << std::to_string(ego_seg_start_time));
+            "Skipping prediction at " << object_seg_start_time << " outside ego segment ["
+            << ego_seg_start_time << ", " << ego_seg_end_time << "]");
           continue;
-        }
-        // Object predictions are time ordered. Once this object's timestamp is
-        // beyond the ego segment, move to the next ego segment instead of
-        // extrapolating beyond the segment endpoint.
-        if (interp_ratio > 1.0)
-        {
-          break;
         }
         double ego_interp_x = ego_seg_start.x + interp_ratio * (ego_seg_end.x - ego_seg_start.x);
         double ego_interp_y = ego_seg_start.y + interp_ratio * (ego_seg_end.y - ego_seg_start.y);
@@ -1280,15 +1276,6 @@ namespace yield_plugin
   carma_planning_msgs::msg::TrajectoryPlan YieldPlugin::update_traj_for_object(
     const carma_planning_msgs::msg::TrajectoryPlan& original_tp,
     const std::vector<carma_perception_msgs::msg::ExternalObject>& external_objects,
-    double initial_velocity)
-  {
-    return update_traj_for_object(
-      original_tp, external_objects, initial_velocity, initial_velocity);
-  }
-
-  carma_planning_msgs::msg::TrajectoryPlan YieldPlugin::update_traj_for_object(
-    const carma_planning_msgs::msg::TrajectoryPlan& original_tp,
-    const std::vector<carma_perception_msgs::msg::ExternalObject>& external_objects,
     double initial_velocity,
     double current_velocity)
   {
@@ -1436,10 +1423,7 @@ namespace yield_plugin
         !std::isfinite(current_velocity) || current_velocity < 0.0 ||
         !std::isfinite(original_tp.initial_longitudinal_velocity) ||
         original_tp.initial_longitudinal_velocity < 0.0 ||
-        !std::isfinite(config_.vehicle_acceleration_limit) ||
-        config_.vehicle_acceleration_limit <= 0.0 ||
-        !std::isfinite(config_.vehicle_deceleration_limit) ||
-        config_.vehicle_deceleration_limit <= 0.0)
+        !config_.has_valid_vehicle_limits())
     {
       RCLCPP_WARN(nh_->get_logger(),
         "Cannot build a reachable trajectory for collision checking; using upstream timestamps");
@@ -1492,12 +1476,12 @@ namespace yield_plugin
       const bool has_invalid_speed = std::any_of(
         target_speeds.cbegin(), target_speeds.cend(),
         [](double speed) { return !std::isfinite(speed) || speed < 0.0; });
-      const bool has_stopped_segment = std::adjacent_find(
-        target_speeds.cbegin(), target_speeds.cend(),
-        [](double start_speed, double end_speed) {
-          return start_speed + end_speed <= 0.0;
-        }) != target_speeds.cend();
-      if (target_speeds.size() != original_tp.trajectory_points.size() ||
+      if (const bool has_stopped_segment = std::adjacent_find(
+            target_speeds.cbegin(), target_speeds.cend(),
+            [](double start_speed, double end_speed) {
+              return start_speed + end_speed <= 0.0;
+            }) != target_speeds.cend();
+          target_speeds.size() != original_tp.trajectory_points.size() ||
           has_invalid_speed || has_stopped_segment)
       {
         RCLCPP_WARN(nh_->get_logger(),
@@ -1506,9 +1490,8 @@ namespace yield_plugin
       }
       trajectory_utils::conversions::speed_to_time(downtracks, target_speeds, &corrected_times);
 
-      const long double max_offset_ns =
-        static_cast<long double>(std::numeric_limits<int64_t>::max());
-      if (corrected_times.size() != original_tp.trajectory_points.size() ||
+      if (const auto max_offset_ns = static_cast<long double>(std::numeric_limits<int64_t>::max());
+          corrected_times.size() != original_tp.trajectory_points.size() ||
           std::any_of(corrected_times.cbegin(), corrected_times.cend(),
             [max_offset_ns](double time) {
               return !std::isfinite(time) || time < 0.0 ||
@@ -1541,12 +1524,15 @@ namespace yield_plugin
 
       return collision_check_trajectory;
     }
-    catch (const std::exception& e)
+    catch (const std::invalid_argument& e)
     {
-      RCLCPP_WARN_STREAM(nh_->get_logger(),
-        "Cannot retime trajectory for collision checking: " << e.what());
-      return original_tp;
+      RCLCPP_WARN_STREAM(nh_->get_logger(), "Invalid collision-check trajectory input: " << e.what());
     }
+    catch (const std::runtime_error& e)
+    {
+      RCLCPP_WARN_STREAM(nh_->get_logger(), "Cannot retime trajectory for collision checking: " << e.what());
+    }
+    return original_tp;
   }
 
   double YieldPlugin::polynomial_calc(std::vector<double> coeff, double x) const
