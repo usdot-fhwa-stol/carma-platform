@@ -114,14 +114,6 @@ public:
     double current_velocity);
 
   /**
-   * \brief Compatibility overload that uses initial_velocity for collision prediction
-   */
-  carma_planning_msgs::msg::TrajectoryPlan update_traj_for_object(
-    const carma_planning_msgs::msg::TrajectoryPlan& original_tp,
-    const std::vector<carma_perception_msgs::msg::ExternalObject>& external_objects,
-    double initial_velocity);
-
-  /**
    * \brief calculate quintic polynomial equation for a given x
    * \param coeff vector including polynomial coefficiencrs
    * \param x input variable to the polynomial
