@@ -87,6 +87,14 @@ namespace yield_plugin
     get_parameter<double>("vehicle_width", config_.vehicle_width);
     get_parameter<std::string>("vehicle_id", config_.vehicle_id);
 
+    if (!config_.has_valid_vehicle_limits())
+    {
+      RCLCPP_ERROR(get_logger(),
+        "Expected finite, positive vehicle_acceleration_limit and vehicle_deceleration_limit "
+        "in m/s^2, got %g and %g", config_.vehicle_acceleration_limit, config_.vehicle_deceleration_limit);
+      return CallbackReturn::FAILURE;
+    }
+
     RCLCPP_INFO_STREAM(get_logger(), "YieldPlugin Params: " << config_);
 
     if (cuda_is_available()) {
