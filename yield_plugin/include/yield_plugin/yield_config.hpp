@@ -16,6 +16,7 @@
  * the License.
  */
 
+#include <cmath>
 #include <iostream>
 
 /**
@@ -47,6 +48,12 @@ struct YieldPluginConfig
   int acceptable_urgency = 5;                 //Minimum urgency value to consider the mobility request
   double speed_moving_average_window_size = 3.0;  //Window size for speed moving average filter
   double collision_check_radius_in_m = 150.0;  //Radius to check for potential collision
+
+  bool has_valid_vehicle_limits() const
+  {
+    return std::isfinite(vehicle_acceleration_limit) && vehicle_acceleration_limit > 0.0 &&
+           std::isfinite(vehicle_deceleration_limit) && vehicle_deceleration_limit > 0.0;
+  }
 
   friend std::ostream& operator<<(std::ostream& output, const YieldPluginConfig& c)
   {
