@@ -32,9 +32,8 @@
 # /////////////////////////////////////////////////////////////////////////////
 # Stage 1 - Acquire the CARMA source as well as any extra packages
 # /////////////////////////////////////////////////////////////////////////////
-# Base image and dependencies are pinned to CARMA System 4.14.0
-ARG DOCKER_ORG="usdotfhwastol"
-ARG DOCKER_TAG="carma-system-4.14.0"
+ARG DOCKER_ORG="usdotfhwastoldev"
+ARG DOCKER_TAG="develop"
 FROM ${DOCKER_ORG}/autoware.ai:${DOCKER_TAG} as base-image
 
 FROM base-image AS install
@@ -44,7 +43,7 @@ ENV PACKAGES=${PACKAGES}
 RUN mkdir ~/src
 COPY --chown=carma ./docker /home/carma/src/carma-platform/docker
 
-ARG GIT_BRANCH="carma-system-4.14.0"
+ARG GIT_BRANCH="develop"
 RUN ~/src/carma-platform/docker/checkout.bash -b ${GIT_BRANCH}
 
 COPY --chown=carma . /home/carma/src/carma-platform
