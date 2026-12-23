@@ -16,6 +16,8 @@
 
 #include <yield_plugin/yield_plugin_node.hpp>
 #include <chrono>
+#include <string>
+#include <string_view>
 #include <yield_plugin/yield_plugin_cuda.cuh>
 
 namespace yield_plugin
@@ -100,7 +102,7 @@ namespace yield_plugin
     if (cuda_is_available()) {
       RCLCPP_INFO(get_logger(), "YieldPlugin collision detection: GPU path (bbox on-route filter + CUDA kernel)");
       // Warm up the CUDA runtime so the first real collision check does not pay
-      // the 100-200 ms cold-start cost (driver init, cubin load, heap setup).
+      // the cold-start cost (context creation, kernel load, GPU buffer allocation).
       auto _t0 = std::chrono::steady_clock::now();
       const std::vector<yield_plugin::CudaPoint> ego  = {{0.f,0.f,0.f},{1.f,0.f,1.f}};
       const std::vector<yield_plugin::CudaPoint> obs  = {{1e4f,1e4f,0.f},{1e4f,1e4f,1.f}};
@@ -108,10 +110,11 @@ namespace yield_plugin
       const double _warm_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - _t0).count();
       RCLCPP_INFO_STREAM(get_logger(),
-        "CUDA warmup complete (" << _warm_ms << " ms) — first call latency paid at startup");
+        "CUDA warmup complete (" << _warm_ms << " ms) — first call latency paid at startup. GPU wait mode: "
+        << (cuda_uses_blocking_sync() ? "blocking sync (thread sleeps)" : "spin (blocking sync could not be set)"));
     } else {
       RCLCPP_WARN(get_logger(), "YieldPlugin built with CUDA but no compatible driver found; using CPU collision detection fallback");
-      RCLCPP_WARN(get_logger(), "YieldPlugin collision detection: CPU path (bbox on-route filter + std::async get_collision_time)");
+      RCLCPP_WARN(get_logger(), "YieldPlugin collision detection: CPU path (bbox on-route filter + std::async get_collision_with_object)");
     }
 
     worker_ = std::make_shared<YieldPlugin>(shared_from_this(), get_world_model(), config_,
@@ -125,6 +128,7 @@ namespace yield_plugin
      // Publisher
     mob_resp_pub_ = create_publisher<carma_v2x_msgs::msg::MobilityResponse>("outgoing_mobility_response", 1);
     lc_status_pub_ = create_publisher<carma_planning_msgs::msg::LaneChangeStatus>("cooperative_lane_change_status", 10);
+    collision_diagnostic_pub_ = create_publisher<diagnostic_msgs::msg::DiagnosticArray>("yield_collision_diagnostic", 10);
 
     // Subscriber
     mob_request_sub_ = create_subscription<carma_v2x_msgs::msg::MobilityRequest>("incoming_mobility_request", 10, std::bind(&YieldPlugin::mobilityrequest_cb,worker_.get(),std_ph::_1));
@@ -139,6 +143,11 @@ namespace yield_plugin
                                                                                                 [this](const carma_perception_msgs::msg::ExternalObjectList::SharedPtr msg) {
                                                                                                   worker_->set_external_objects(msg->objects);
                                                                                                 });
+    // Vehicle's current actual speed, used for the collision diagnostic time to collision
+    current_velocity_sub_ = create_subscription<geometry_msgs::msg::TwistStamped>("current_velocity", 1,
+                                                                                  [this](const geometry_msgs::msg::TwistStamped::SharedPtr msg) {
+                                                                                    worker_->set_current_speed(msg->twist.linear.x);
+                                                                                  });
     // Return success if everything initialized successfully
     return CallbackReturn::SUCCESS;
   }
@@ -148,7 +157,77 @@ namespace yield_plugin
     carma_planning_msgs::srv::PlanTrajectory::Request::SharedPtr req,
     carma_planning_msgs::srv::PlanTrajectory::Response::SharedPtr resp)
   {
+    // Wall time of the whole yield planning callback, reported on every call in the diagnostic
+    const auto callback_start = std::chrono::steady_clock::now();
     worker_->plan_trajectory_callback(req, resp);
+    const double callback_time_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - callback_start).count();
+    publish_collision_diagnostic(callback_time_s);
+  }
+
+  namespace
+  {
+    diagnostic_msgs::msg::KeyValue to_kv(std::string_view key, std::string_view value)
+    {
+      diagnostic_msgs::msg::KeyValue kv;
+      kv.key = key;
+      kv.value = value;
+      return kv;
+    }
+
+    std::string object_type_to_string(uint8_t object_type)
+    {
+      switch (object_type)
+      {
+        case carma_perception_msgs::msg::ExternalObject::SMALL_VEHICLE: return "SMALL_VEHICLE";
+        case carma_perception_msgs::msg::ExternalObject::LARGE_VEHICLE: return "LARGE_VEHICLE";
+        case carma_perception_msgs::msg::ExternalObject::MOTORCYCLE:    return "MOTORCYCLE";
+        case carma_perception_msgs::msg::ExternalObject::PEDESTRIAN:    return "PEDESTRIAN";
+        default:                                                        return "UNKNOWN";
+      }
+    }
+  }  // namespace
+
+  void YieldPluginNode::publish_collision_diagnostic(double callback_time_s) const
+  {
+    constexpr double mps_to_mph = 2.23694;
+
+    diagnostic_msgs::msg::DiagnosticArray msg;
+    diagnostic_msgs::msg::DiagnosticStatus status;
+    status.name = "yield_plugin: collision";
+
+    if (const auto diagnostic = worker_->get_latest_collision_diagnostic(); !diagnostic.has_value())
+    {
+      // Trajectory was checked and left unchanged: report only the callback runtime
+      msg.header.stamp = this->now();
+      status.level = diagnostic_msgs::msg::DiagnosticStatus::OK;
+      status.message = "No collision";
+    }
+    else
+    {
+      // While following the committed stopping trajectory no new detection ran this cycle. Downtrack and time to
+      // collision are updated against the collision location that triggered the stop; detect_and_plan_time_s
+      // is from the cycle that committed to the stop, while callback_time_s is from this cycle
+      const std::string object_id = std::to_string(diagnostic->object_id);
+      const std::string object_type = object_type_to_string(diagnostic->object_type);
+
+      msg.header.stamp = diagnostic->stamp;
+      status.level = diagnostic_msgs::msg::DiagnosticStatus::WARN;
+      status.hardware_id = object_id;
+      status.message = (diagnostic->committed_to_stop ? "Committed to stop for object " : "Yielding to object ")
+        + object_id + " (" + object_type + ")";
+      status.values = {
+        to_kv("object_id", object_id),
+        to_kv("object_type", object_type),
+        to_kv("downtrack_to_collision_m", std::to_string(diagnostic->downtrack_to_collision_m)),
+        to_kv("speed_to_match_mph", std::to_string(diagnostic->speed_to_match_mps * mps_to_mph)),
+        to_kv("time_to_collision_s", std::to_string(diagnostic->time_to_collision_s)),
+        to_kv("detect_and_plan_time_s", std::to_string(diagnostic->detect_and_plan_time_s))
+      };
+    }
+    status.values.push_back(to_kv("callback_time_s", std::to_string(callback_time_s)));
+
+    msg.status.push_back(status);
+    collision_diagnostic_pub_->publish(msg);
   }
 
     bool YieldPluginNode::get_availability()
