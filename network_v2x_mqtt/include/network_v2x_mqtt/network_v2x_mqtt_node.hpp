@@ -20,6 +20,7 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include <atomic>
 
 #include <carma_ros2_utils/carma_lifecycle_node.hpp>
 #include <mqtt/async_client.h>
@@ -60,6 +61,12 @@ private:
   rcl_interfaces::msg::SetParametersResult parameter_update_callback(
     const std::vector<rclcpp::Parameter> & parameters);
   void outbound_uper_callback(std_msgs::msg::String::UniquePtr msg);
+
+  void check_initial_connection();
+
+  rclcpp::TimerBase::SharedPtr connect_retry_timer_;
+  mqtt::token_ptr initial_connect_token_;
+  std::atomic<bool> has_connected_once_{false};
 
   mutable std::mutex config_mutex_;
   Config config_;

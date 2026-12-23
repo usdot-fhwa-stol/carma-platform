@@ -1,9 +1,9 @@
 network_v2x_mqtt_node:
   ros__parameters:
-    broker_address: "carma-cloud-network_v2x_broker-1"
+    broker_address: "mqtt.v2x.internal"
     broker_port: 8883
     client_id: "carma_network_v2x_mqtt"
-    username: "your_username"
+    username: "username"
     password: "password"
     ca_cert_path: "/workspaces/carma_ws/ca.crt"
     qos: 1
