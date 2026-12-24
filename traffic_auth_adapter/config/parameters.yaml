@@ -1,0 +1,4 @@
+sdk_url: "http://127.0.0.1:8081" # Base URL of the TrafficAuth SDK HTTP service
+psid: 32 # PSID that messages are signed under. The SDK must hold a certificate which allows it
+request_timeout_ms: 1000 # Longest time to wait for a reply from the SDK, in milliseconds
+enable_bsm_id_workaround: false # TEST ONLY: sign CARMA specific messages (IDs 240-245) under the BSM message ID
