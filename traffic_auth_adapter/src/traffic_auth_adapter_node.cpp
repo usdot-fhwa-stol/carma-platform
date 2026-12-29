@@ -27,39 +27,62 @@ namespace traffic_auth_adapter
     constexpr uint16_t BSM_ID = 20;
     constexpr int THROTTLE_MS = 5000;
 
-    // J2735 message IDs, and the ByteArray message_type which CARMA uses for each
+    // Message IDs which cpp_message can decode, and the message_type it expects for each. Ignores inbound messages
+    // with any other message_type
     const std::map<uint16_t, std::string> MESSAGE_TYPES = {
         {18, "MAP"},
         {19, "SPAT"},
         {BSM_ID, "BSM"},
-        {31, "TIM"},
+        {32, "PSM"},
+        {41, "SensorDataSharingMessage"},
         {240, "MobilityRequest"},
         {241, "MobilityResponse"},
         {242, "MobilityPath"},
         {243, "MobilityOperation"},
         {244, "TrafficControlRequest"},
-        {245, "TrafficControlMessage"}};
+        {245, "TrafficControlMessage"},
+        {246, "EmergencyVehicleResponse"},
+        {247, "EmergencyVehicleAck"}};
 
     // CARMA specific messages use the J2735 test message IDs
     bool is_carma_message(uint16_t id)
     {
-      return id >= 240 && id <= 245;
+      return id >= 240 && id <= 247;
     }
 
-    // The first two bytes of a UPER encoded MessageFrame are its message ID
-    uint16_t get_message_id(const std::vector<uint8_t> &uper)
+    // The first two bytes of a UPER encoded MessageFrame are its message ID. The frame starts at offset
+    uint16_t get_message_id(const std::vector<uint8_t> &bytes, size_t offset = 0)
     {
-      if (uper.size() < 2)
+      if (bytes.size() < offset + 2)
       {
         throw std::invalid_argument("Message is too short to contain a message ID");
       }
-      return static_cast<uint16_t>((uper[0] << 8) | uper[1]);
+      return static_cast<uint16_t>((bytes[offset] << 8) | bytes[offset + 1]);
     }
 
-    void set_message_id(std::vector<uint8_t> &uper, uint16_t id)
+    void set_message_id(std::vector<uint8_t> &bytes, size_t offset, uint16_t id)
     {
-      uper[0] = static_cast<uint8_t>(id >> 8);
-      uper[1] = static_cast<uint8_t>(id & 0xFF);
+      if (bytes.size() < offset + 2)
+      {
+        throw std::invalid_argument("Message is too short to contain a message ID");
+      }
+      bytes[offset] = static_cast<uint8_t>(id >> 8);
+      bytes[offset + 1] = static_cast<uint8_t>(id & 0xFF);
+    }
+
+    // Finds where the MessageFrame starts inside a signed IEEE 1609.2 message. Follows a fixed header:
+    // version 3, signedData, hash algorithm, payload flags, version 3, unsecuredData, and then the payload length
+    size_t find_payload(const std::vector<uint8_t> &signed_message)
+    {
+      constexpr size_t LENGTH_OFFSET = 6;
+      if (signed_message.size() <= LENGTH_OFFSET || signed_message[0] != 0x03 || signed_message[1] != 0x81 ||
+          signed_message[3] != 0x40 || signed_message[4] != 0x03 || signed_message[5] != 0x80)
+      {
+        throw std::invalid_argument("Not a signed IEEE 1609.2 message with an unsecured payload");
+      }
+      // Lengths over 127 are stored in extra bytes. The low bits of the first byte are the number of them
+      const uint8_t length = signed_message[LENGTH_OFFSET];
+      return LENGTH_OFFSET + 1 + ((length & 0x80) ? (length & 0x7F) : 0);
     }
   } // namespace
 
@@ -94,7 +117,7 @@ namespace traffic_auth_adapter
     if (config_.enable_bsm_id_workaround)
     {
       RCLCPP_WARN_STREAM(get_logger(), "enable_bsm_id_workaround is on. CARMA specific messages will be signed with "
-                                       "the wrong message ID. This is for testing only.");
+                                       "the BSM message ID.");
     }
 
     sdk_client_ = std::make_unique<TrafficAuthSdkClient>(config_.sdk_url, config_.psid, config_.request_timeout_ms);
@@ -114,8 +137,7 @@ namespace traffic_auth_adapter
     }
 
     // Setup publishers
-    outbound_signed_binary_pub_ =
-        create_publisher<carma_driver_msgs::msg::ByteArray>("outbound_signed_binary_msg", 10);
+    signed_outbound_hex_pub_ = create_publisher<std_msgs::msg::String>("signed_outbound_hex", 10);
     inbound_binary_pub_ = create_publisher<carma_driver_msgs::msg::ByteArray>("inbound_binary_msg", 10);
 
     // Setup subscribers
@@ -129,9 +151,9 @@ namespace traffic_auth_adapter
     inbound_callback_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     rclcpp::SubscriptionOptions inbound_options;
     inbound_options.callback_group = inbound_callback_group_;
-    inbound_signed_binary_sub_ = create_subscription<carma_driver_msgs::msg::ByteArray>(
-        "inbound_signed_binary_msg", 10,
-        std::bind(&TrafficAuthAdapter::inbound_signed_binary_callback, this, std_ph::_1), inbound_options);
+    signed_inbound_hex_sub_ = create_subscription<std_msgs::msg::String>(
+        "signed_inbound_hex", 10,
+        std::bind(&TrafficAuthAdapter::signed_inbound_hex_callback, this, std_ph::_1), inbound_options);
 
     // Return success if everything initialized successfully
     return CallbackReturn::SUCCESS;
@@ -139,14 +161,24 @@ namespace traffic_auth_adapter
 
   void TrafficAuthAdapter::outbound_binary_callback(carma_driver_msgs::msg::ByteArray::UniquePtr msg)
   {
+    std_msgs::msg::String signed_msg;
     try
     {
       const uint16_t id = get_message_id(msg->content);
-      if (config_.enable_bsm_id_workaround && is_carma_message(id))
+      const bool replace_id = config_.enable_bsm_id_workaround && is_carma_message(id);
+      if (replace_id)
       {
-        set_message_id(msg->content, BSM_ID);
+        set_message_id(msg->content, 0, BSM_ID);
       }
-      msg->content = sdk_client_->sign(msg->content);
+
+      std::vector<uint8_t> signed_message = sdk_client_->sign(msg->content);
+
+      if (replace_id)
+      {
+        // Put the real ID back. The receiver must set the BSM ID again before it checks the signature
+        set_message_id(signed_message, find_payload(signed_message), id);
+      }
+      signed_msg.data = to_hex(signed_message);
     }
     catch (const std::exception &e)
     {
@@ -154,47 +186,50 @@ namespace traffic_auth_adapter
                                    "Dropped outbound " << msg->message_type << ", unable to sign it: " << e.what());
       return;
     }
-    outbound_signed_binary_pub_->publish(std::move(msg));
+    RCLCPP_INFO_STREAM(get_logger(), "Signed outbound " << msg->message_type << ": " << signed_msg.data);
+    signed_outbound_hex_pub_->publish(signed_msg);
   }
 
-  void TrafficAuthAdapter::inbound_signed_binary_callback(carma_driver_msgs::msg::ByteArray::UniquePtr msg)
+  void TrafficAuthAdapter::signed_inbound_hex_callback(std_msgs::msg::String::UniquePtr msg)
   {
+    carma_driver_msgs::msg::ByteArray validated_msg;
     try
     {
-      msg->content = sdk_client_->validate(msg->content);
-      uint16_t id = get_message_id(msg->content);
+      std::vector<uint8_t> signed_message = from_hex(msg->data);
 
-      if (config_.enable_bsm_id_workaround && id == BSM_ID)
+      uint16_t replaced_id = 0;
+      if (config_.enable_bsm_id_workaround)
       {
-        // The signed ID may have been replaced by the sender. The real one is only known from the message type
-        for (const auto &type : MESSAGE_TYPES)
+        // CARMA specific messages signed under the BSM ID, so the signature is only valid with that ID
+        const size_t payload = find_payload(signed_message);
+        const uint16_t id = get_message_id(signed_message, payload);
+        if (is_carma_message(id))
         {
-          if (is_carma_message(type.first) && type.second == msg->message_type)
-          {
-            id = type.first;
-            set_message_id(msg->content, id);
-          }
+          replaced_id = id;
+          set_message_id(signed_message, payload, BSM_ID);
         }
       }
 
-      // Use the type from the validated message, because the received message_type is not covered by the signature
-      const auto type = MESSAGE_TYPES.find(id);
-      if (type != MESSAGE_TYPES.end())
+      validated_msg.content = sdk_client_->validate(signed_message);
+
+      if (replaced_id != 0)
       {
-        msg->message_type = type->second;
+        set_message_id(validated_msg.content, 0, replaced_id);
       }
-      else
-      {
-        msg->message_type = "Unknown";
-      }
+
+      const auto type = MESSAGE_TYPES.find(get_message_id(validated_msg.content));
+      validated_msg.message_type = type != MESSAGE_TYPES.end() ? type->second : "Unknown";
     }
     catch (const std::exception &e)
     {
       RCLCPP_WARN_STREAM_THROTTLE(get_logger(), *get_clock(), THROTTLE_MS,
-                                  "Dropped inbound " << msg->message_type << ", unable to validate it: " << e.what());
+                                  "Dropped inbound message, unable to validate it: " << e.what());
       return;
     }
-    inbound_binary_pub_->publish(std::move(msg));
+    validated_msg.header.stamp = now();
+    RCLCPP_INFO_STREAM(get_logger(), "Validated inbound " << validated_msg.message_type << ": "
+                                                          << to_hex(validated_msg.content));
+    inbound_binary_pub_->publish(validated_msg);
   }
 
 } // traffic_auth_adapter

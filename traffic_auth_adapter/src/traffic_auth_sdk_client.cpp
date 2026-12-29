@@ -24,42 +24,27 @@
 
 namespace traffic_auth_adapter
 {
+  std::string to_hex(const std::vector<uint8_t> &bytes)
+  {
+    static const char digits[] = "0123456789abcdef";
+    std::string hex;
+    hex.reserve(bytes.size() * 2);
+    for (uint8_t byte : bytes)
+    {
+      hex.push_back(digits[byte >> 4]);
+      hex.push_back(digits[byte & 0x0F]);
+    }
+    return hex;
+  }
+
   namespace
   {
-    std::string to_hex(const std::vector<uint8_t> &bytes)
-    {
-      static const char digits[] = "0123456789abcdef";
-      std::string hex;
-      hex.reserve(bytes.size() * 2);
-      for (uint8_t byte : bytes)
-      {
-        hex.push_back(digits[byte >> 4]);
-        hex.push_back(digits[byte & 0x0F]);
-      }
-      return hex;
-    }
-
     uint8_t hex_digit(char c)
     {
       if ('0' <= c && c <= '9') return c - '0';
       if ('A' <= c && c <= 'F') return c - 'A' + 10;
       if ('a' <= c && c <= 'f') return c - 'a' + 10;
-      throw TrafficAuthSdkError("SDK reply contains invalid hex");
-    }
-
-    std::vector<uint8_t> from_hex(const std::string &hex)
-    {
-      if (hex.empty() || hex.size() % 2 != 0)
-      {
-        throw TrafficAuthSdkError("SDK reply contains invalid hex");
-      }
-      std::vector<uint8_t> bytes;
-      bytes.reserve(hex.size() / 2);
-      for (size_t i = 0; i < hex.size(); i += 2)
-      {
-        bytes.push_back(static_cast<uint8_t>((hex_digit(hex[i]) << 4) | hex_digit(hex[i + 1])));
-      }
-      return bytes;
+      throw TrafficAuthSdkError("Invalid hex");
     }
 
     // Reads the string at a JSON pointer, such as /status
@@ -82,6 +67,21 @@ namespace traffic_auth_adapter
       return size * count;
     }
   } // namespace
+
+  std::vector<uint8_t> from_hex(const std::string &hex)
+  {
+    if (hex.empty() || hex.size() % 2 != 0)
+    {
+      throw TrafficAuthSdkError("Invalid hex");
+    }
+    std::vector<uint8_t> bytes;
+    bytes.reserve(hex.size() / 2);
+    for (size_t i = 0; i < hex.size(); i += 2)
+    {
+      bytes.push_back(static_cast<uint8_t>((hex_digit(hex[i]) << 4) | hex_digit(hex[i + 1])));
+    }
+    return bytes;
+  }
 
   TrafficAuthSdkClient::TrafficAuthSdkClient(const std::string &url, int psid, long timeout_ms)
       : url_(url), psid_(psid), timeout_ms_(timeout_ms)

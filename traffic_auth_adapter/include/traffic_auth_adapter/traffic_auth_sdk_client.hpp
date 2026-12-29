@@ -25,13 +25,25 @@ namespace traffic_auth_adapter
 {
 
   /**
-   * \brief Thrown when the SDK cannot be reached, refuses a request, or reports that a message is not valid
+   * \brief Thrown when the SDK cannot be reached, refuses a request, or reports that a message is not valid, and for
+   *        invalid hex
    */
   class TrafficAuthSdkError : public std::runtime_error
   {
   public:
     using std::runtime_error::runtime_error;
   };
+
+  /**
+   * \brief Convert bytes to a lowercase hex string
+   */
+  std::string to_hex(const std::vector<uint8_t> &bytes);
+
+  /**
+   * \brief Convert a hex string to bytes
+   * \throws TrafficAuthSdkError if the string is empty or not valid hex
+   */
+  std::vector<uint8_t> from_hex(const std::string &hex);
 
   /**
    * \brief Client for the TrafficAuth SDK HTTP service, which signs and validates IEEE 1609.2 messages.

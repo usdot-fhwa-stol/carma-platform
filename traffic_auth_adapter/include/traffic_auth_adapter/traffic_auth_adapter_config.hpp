@@ -33,8 +33,8 @@ namespace traffic_auth_adapter
     int psid = 32;
     // Longest time to wait for a reply from the SDK, in milliseconds
     int request_timeout_ms = 1000;
-    // TEST ONLY: sign CARMA specific messages under the BSM message ID, because the SDK does not support their IDs
-    bool enable_bsm_id_workaround = false;
+    // Sign CARMA specific messages under the BSM message ID, because the SDK does not support their IDs
+    bool enable_bsm_id_workaround = true;
 
     // Stream operator for this config
     friend std::ostream &operator<<(std::ostream &output, const Config &c)

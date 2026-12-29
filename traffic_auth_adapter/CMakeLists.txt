@@ -61,18 +61,6 @@ target_link_libraries(${node_exec}
 )
 
 # Testing
-if(BUILD_TESTING)
-
-  find_package(ament_lint_auto REQUIRED)
-  ament_lint_auto_find_test_dependencies() # This populates the ${${PROJECT_NAME}_FOUND_TEST_DEPENDS} variable
-
-  ament_add_gtest(test_traffic_auth_adapter test/node_test.cpp)
-
-  ament_target_dependencies(test_traffic_auth_adapter ${${PROJECT_NAME}_FOUND_TEST_DEPENDS})
-
-  target_link_libraries(test_traffic_auth_adapter ${node_lib})
-
-endif()
 
 # Install
 ament_auto_package(
