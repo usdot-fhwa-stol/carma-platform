@@ -16,22 +16,24 @@
 
 #pragma once
 
+#include <map>
 #include <memory>
 
 #include <rclcpp/rclcpp.hpp>
 #include <carma_driver_msgs/msg/byte_array.hpp>
-#include <std_msgs/msg/string.hpp>
+#include <carma_msgs/msg/signed_message.hpp>
 #include <carma_ros2_utils/carma_lifecycle_node.hpp>
 
 #include "traffic_auth_adapter/traffic_auth_adapter_config.hpp"
 #include "traffic_auth_adapter/traffic_auth_sdk_client.hpp"
+#include "traffic_auth_adapter/wave_config.hpp"
 
 namespace traffic_auth_adapter
 {
 
   /**
    * \brief Node which sits between cpp_message and network_v2x_mqtt. It signs every outbound message, and validates
-   *        every inbound message, using the TrafficAuth SDK. Signed messages are published as hex strings.
+   *        every inbound message, using the TrafficAuth SDK.
    *
    *        Messages which cannot be signed or validated are dropped. They are never forwarded as they are.
    */
@@ -41,10 +43,10 @@ namespace traffic_auth_adapter
   private:
     // Subscribers
     carma_ros2_utils::SubPtr<carma_driver_msgs::msg::ByteArray> outbound_binary_sub_;
-    carma_ros2_utils::SubPtr<std_msgs::msg::String> signed_inbound_hex_sub_;
+    carma_ros2_utils::SubPtr<carma_msgs::msg::SignedMessage> signed_inbound_hex_sub_;
 
     // Publishers
-    carma_ros2_utils::PubPtr<std_msgs::msg::String> signed_outbound_hex_pub_;
+    carma_ros2_utils::PubPtr<carma_msgs::msg::SignedMessage> signed_outbound_hex_pub_;
     carma_ros2_utils::PubPtr<carma_driver_msgs::msg::ByteArray> inbound_binary_pub_;
 
     // Separate callback groups, so that validating inbound messages does not delay signing outbound messages
@@ -53,6 +55,9 @@ namespace traffic_auth_adapter
 
     // Node configuration
     Config config_;
+
+    // Message types from wave.json, by J2735 message ID
+    std::map<uint16_t, WaveEntry> wave_config_;
 
     std::unique_ptr<TrafficAuthSdkClient> sdk_client_;
 
@@ -63,16 +68,16 @@ namespace traffic_auth_adapter
     explicit TrafficAuthAdapter(const rclcpp::NodeOptions &options);
 
     /**
-     * \brief Signs an unsigned message from CARMA, and publishes the signed message as hex
+     * \brief Signs an unsigned message from CARMA, and publishes the signed message with the same header and message_type
      * \param msg Message whose content is a UPER encoded J2735 MessageFrame
      */
     void outbound_binary_callback(carma_driver_msgs::msg::ByteArray::UniquePtr msg);
 
     /**
      * \brief Validates a signed message from network_v2x_mqtt, and publishes the message inside it for CARMA
-     * \param msg Signed IEEE 1609.2 message, as a hex string
+     * \param msg Message whose hex is a signed IEEE 1609.2 message
      */
-    void signed_inbound_hex_callback(std_msgs::msg::String::UniquePtr msg);
+    void signed_inbound_hex_callback(carma_msgs::msg::SignedMessage::UniquePtr msg);
 
     ////
     // Overrides

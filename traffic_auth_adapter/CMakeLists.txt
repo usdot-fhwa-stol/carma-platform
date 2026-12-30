@@ -41,6 +41,7 @@ include_directories(
 ament_auto_add_library(${node_lib} SHARED
         src/traffic_auth_adapter_node.cpp
         src/traffic_auth_sdk_client.cpp
+        src/wave_config.cpp
 )
 
 ament_auto_add_executable(${node_exec}

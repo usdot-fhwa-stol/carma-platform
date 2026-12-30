@@ -83,8 +83,8 @@ namespace traffic_auth_adapter
     return bytes;
   }
 
-  TrafficAuthSdkClient::TrafficAuthSdkClient(const std::string &url, int psid, long timeout_ms)
-      : url_(url), psid_(psid), timeout_ms_(timeout_ms)
+  TrafficAuthSdkClient::TrafficAuthSdkClient(const std::string &url, long timeout_ms)
+      : url_(url), timeout_ms_(timeout_ms)
   {
     // Must happen before curl is used by multiple threads
     curl_global_init(CURL_GLOBAL_DEFAULT);
@@ -95,10 +95,10 @@ namespace traffic_auth_adapter
     return get_string(request("/state"), "/state");
   }
 
-  std::vector<uint8_t> TrafficAuthSdkClient::sign(const std::vector<uint8_t> &uper) const
+  std::vector<uint8_t> TrafficAuthSdkClient::sign(const std::vector<uint8_t> &uper, uint32_t psid) const
   {
     // digestSigner is false so that the full certificate is attached, instead of only its digest
-    const std::string body = "{\"psid\":" + std::to_string(psid_) + ",\"tbsOerHex\":\"" + to_hex(uper) +
+    const std::string body = "{\"psid\":" + std::to_string(psid) + ",\"tbsOerHex\":\"" + to_hex(uper) +
                              "\",\"digestSigner\":false}";
     return from_hex(get_string(request("/sign", &body), "/signedMessageHex"));
   }

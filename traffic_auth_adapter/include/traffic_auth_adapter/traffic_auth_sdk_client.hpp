@@ -54,10 +54,9 @@ namespace traffic_auth_adapter
   public:
     /**
      * \param url Base URL of the SDK, such as http://127.0.0.1:8081
-     * \param psid PSID to sign messages under
      * \param timeout_ms Longest time to wait for each reply, in milliseconds
      */
-    TrafficAuthSdkClient(const std::string &url, int psid, long timeout_ms);
+    TrafficAuthSdkClient(const std::string &url, long timeout_ms);
 
     /**
      * \brief Get the state of the SDK. READY means that it can sign, NEED_CERTS that it has no certificates
@@ -67,10 +66,12 @@ namespace traffic_auth_adapter
 
     /**
      * \brief Sign a UPER encoded J2735 MessageFrame
+     * \param uper The message to sign
+     * \param psid PSID to sign under. The SDK must hold a certificate which allows it
      * \return The signed message, with the signing certificate attached
      * \throws TrafficAuthSdkError
      */
-    std::vector<uint8_t> sign(const std::vector<uint8_t> &uper) const;
+    std::vector<uint8_t> sign(const std::vector<uint8_t> &uper, uint32_t psid) const;
 
     /**
      * \brief Validate a signed message
@@ -84,7 +85,6 @@ namespace traffic_auth_adapter
     std::string request(const std::string &path, const std::string *json_body = nullptr) const;
 
     std::string url_;
-    int psid_;
     long timeout_ms_;
   };
 

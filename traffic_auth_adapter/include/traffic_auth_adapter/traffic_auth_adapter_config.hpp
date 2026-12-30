@@ -29,21 +29,21 @@ namespace traffic_auth_adapter
   {
     // Base URL of the TrafficAuth SDK HTTP service
     std::string sdk_url = "http://127.0.0.1:8081";
-    // PSID that messages are signed under. The SDK must hold a certificate which allows it
-    int psid = 32;
+    // Path of the wave.json file with the name and PSID of each message type. Empty uses the one in this package
+    std::string wave_config_path = "";
     // Longest time to wait for a reply from the SDK, in milliseconds
     int request_timeout_ms = 1000;
-    // Sign CARMA specific messages under the BSM message ID, because the SDK does not support their IDs
-    bool enable_bsm_id_workaround = true;
+    // Sign CARMA specific messages under the PSM message ID, because the SDK does not support their IDs
+    bool enable_psm_id_workaround = true;
 
     // Stream operator for this config
     friend std::ostream &operator<<(std::ostream &output, const Config &c)
     {
       output << "traffic_auth_adapter::Config { " << std::endl
            << "sdk_url: " << c.sdk_url << std::endl
-           << "psid: " << c.psid << std::endl
+           << "wave_config_path: " << c.wave_config_path << std::endl
            << "request_timeout_ms: " << c.request_timeout_ms << std::endl
-           << "enable_bsm_id_workaround: " << c.enable_bsm_id_workaround << std::endl
+           << "enable_psm_id_workaround: " << c.enable_psm_id_workaround << std::endl
            << "}" << std::endl;
       return output;
     }

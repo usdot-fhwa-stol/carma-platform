@@ -16,7 +16,7 @@
 
 #include "traffic_auth_adapter/traffic_auth_adapter_node.hpp"
 
-#include <map>
+#include <ament_index_cpp/get_package_share_directory.hpp>
 
 namespace traffic_auth_adapter
 {
@@ -24,25 +24,8 @@ namespace traffic_auth_adapter
 
   namespace
   {
-    constexpr uint16_t BSM_ID = 20;
+    constexpr uint16_t PSM_ID = 32;
     constexpr int THROTTLE_MS = 5000;
-
-    // Message IDs which cpp_message can decode, and the message_type it expects for each. Ignores inbound messages
-    // with any other message_type
-    const std::map<uint16_t, std::string> MESSAGE_TYPES = {
-        {18, "MAP"},
-        {19, "SPAT"},
-        {BSM_ID, "BSM"},
-        {32, "PSM"},
-        {41, "SensorDataSharingMessage"},
-        {240, "MobilityRequest"},
-        {241, "MobilityResponse"},
-        {242, "MobilityPath"},
-        {243, "MobilityOperation"},
-        {244, "TrafficControlRequest"},
-        {245, "TrafficControlMessage"},
-        {246, "EmergencyVehicleResponse"},
-        {247, "EmergencyVehicleAck"}};
 
     // CARMA specific messages use the J2735 test message IDs
     bool is_carma_message(uint16_t id)
@@ -91,10 +74,10 @@ namespace traffic_auth_adapter
   {
     // Declare parameters
     config_.sdk_url = declare_parameter<std::string>("sdk_url", config_.sdk_url);
-    config_.psid = declare_parameter<int>("psid", config_.psid);
+    config_.wave_config_path = declare_parameter<std::string>("wave_config_path", config_.wave_config_path);
     config_.request_timeout_ms = declare_parameter<int>("request_timeout_ms", config_.request_timeout_ms);
-    config_.enable_bsm_id_workaround =
-        declare_parameter<bool>("enable_bsm_id_workaround", config_.enable_bsm_id_workaround);
+    config_.enable_psm_id_workaround =
+        declare_parameter<bool>("enable_psm_id_workaround", config_.enable_psm_id_workaround);
   }
 
   carma_ros2_utils::CallbackReturn TrafficAuthAdapter::handle_on_configure(const rclcpp_lifecycle::State &)
@@ -102,9 +85,9 @@ namespace traffic_auth_adapter
     // Load parameters
     config_ = Config();
     get_parameter<std::string>("sdk_url", config_.sdk_url);
-    get_parameter<int>("psid", config_.psid);
+    get_parameter<std::string>("wave_config_path", config_.wave_config_path);
     get_parameter<int>("request_timeout_ms", config_.request_timeout_ms);
-    get_parameter<bool>("enable_bsm_id_workaround", config_.enable_bsm_id_workaround);
+    get_parameter<bool>("enable_psm_id_workaround", config_.enable_psm_id_workaround);
     RCLCPP_INFO_STREAM(get_logger(), "Loaded params: " << config_);
 
     if (config_.request_timeout_ms <= 0)
@@ -114,13 +97,28 @@ namespace traffic_auth_adapter
       return CallbackReturn::FAILURE;
     }
 
-    if (config_.enable_bsm_id_workaround)
+    try
     {
-      RCLCPP_WARN_STREAM(get_logger(), "enable_bsm_id_workaround is on. CARMA specific messages will be signed with "
-                                       "the BSM message ID.");
+      if (config_.wave_config_path.empty())
+      {
+        config_.wave_config_path =
+            ament_index_cpp::get_package_share_directory("traffic_auth_adapter") + "/config/wave.json";
+      }
+      wave_config_ = load_wave_config(config_.wave_config_path);
+    }
+    catch (const std::exception &e)
+    {
+      RCLCPP_ERROR_STREAM(get_logger(), "Unable to load wave config " << config_.wave_config_path << ": " << e.what());
+      return CallbackReturn::FAILURE;
     }
 
-    sdk_client_ = std::make_unique<TrafficAuthSdkClient>(config_.sdk_url, config_.psid, config_.request_timeout_ms);
+    if (config_.enable_psm_id_workaround)
+    {
+      RCLCPP_WARN_STREAM(get_logger(), "enable_psm_id_workaround is on. CARMA specific messages will be signed with "
+                                       "the PSM message ID.");
+    }
+
+    sdk_client_ = std::make_unique<TrafficAuthSdkClient>(config_.sdk_url, config_.request_timeout_ms);
 
     // The SDK may still be starting, so this is only a warning. Messages are dropped until it is ready
     try
@@ -137,7 +135,7 @@ namespace traffic_auth_adapter
     }
 
     // Setup publishers
-    signed_outbound_hex_pub_ = create_publisher<std_msgs::msg::String>("signed_outbound_hex", 10);
+    signed_outbound_hex_pub_ = create_publisher<carma_msgs::msg::SignedMessage>("signed_outbound_hex", 10);
     inbound_binary_pub_ = create_publisher<carma_driver_msgs::msg::ByteArray>("inbound_binary_msg", 10);
 
     // Setup subscribers
@@ -151,7 +149,7 @@ namespace traffic_auth_adapter
     inbound_callback_group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     rclcpp::SubscriptionOptions inbound_options;
     inbound_options.callback_group = inbound_callback_group_;
-    signed_inbound_hex_sub_ = create_subscription<std_msgs::msg::String>(
+    signed_inbound_hex_sub_ = create_subscription<carma_msgs::msg::SignedMessage>(
         "signed_inbound_hex", 10,
         std::bind(&TrafficAuthAdapter::signed_inbound_hex_callback, this, std_ph::_1), inbound_options);
 
@@ -161,24 +159,30 @@ namespace traffic_auth_adapter
 
   void TrafficAuthAdapter::outbound_binary_callback(carma_driver_msgs::msg::ByteArray::UniquePtr msg)
   {
-    std_msgs::msg::String signed_msg;
+    auto signed_msg = std::make_unique<carma_msgs::msg::SignedMessage>();
     try
     {
       const uint16_t id = get_message_id(msg->content);
-      const bool replace_id = config_.enable_bsm_id_workaround && is_carma_message(id);
+      const bool replace_id = config_.enable_psm_id_workaround && is_carma_message(id);
       if (replace_id)
       {
-        set_message_id(msg->content, 0, BSM_ID);
+        set_message_id(msg->content, 0, PSM_ID);
       }
 
-      std::vector<uint8_t> signed_message = sdk_client_->sign(msg->content);
+      const uint16_t signed_id = replace_id ? PSM_ID : id;
+      const auto entry = wave_config_.find(signed_id);
+      if (entry == wave_config_.end())
+      {
+        throw std::invalid_argument("Message ID " + std::to_string(signed_id) + " is not in the wave config");
+      }
+      std::vector<uint8_t> signed_message = sdk_client_->sign(msg->content, entry->second.psid);
 
       if (replace_id)
       {
-        // Put the real ID back. The receiver must set the BSM ID again before it checks the signature
+        // Put the real ID back. The receiver must set the PSM ID again before it checks the signature
         set_message_id(signed_message, find_payload(signed_message), id);
       }
-      signed_msg.data = to_hex(signed_message);
+      signed_msg->hex = to_hex(signed_message);
     }
     catch (const std::exception &e)
     {
@@ -186,50 +190,54 @@ namespace traffic_auth_adapter
                                    "Dropped outbound " << msg->message_type << ", unable to sign it: " << e.what());
       return;
     }
-    RCLCPP_INFO_STREAM(get_logger(), "Signed outbound " << msg->message_type << ": " << signed_msg.data);
-    signed_outbound_hex_pub_->publish(signed_msg);
+    // Keep the header and message_type from cpp_message
+    signed_msg->header = msg->header;
+    signed_msg->message_type = msg->message_type;
+    RCLCPP_INFO_STREAM(get_logger(), "Signed outbound " << signed_msg->message_type << ": " << signed_msg->hex);
+    signed_outbound_hex_pub_->publish(std::move(signed_msg));
   }
 
-  void TrafficAuthAdapter::signed_inbound_hex_callback(std_msgs::msg::String::UniquePtr msg)
+  void TrafficAuthAdapter::signed_inbound_hex_callback(carma_msgs::msg::SignedMessage::UniquePtr msg)
   {
-    carma_driver_msgs::msg::ByteArray validated_msg;
+    auto validated_msg = std::make_unique<carma_driver_msgs::msg::ByteArray>();
     try
     {
-      std::vector<uint8_t> signed_message = from_hex(msg->data);
-
+      std::vector<uint8_t> signed_message = from_hex(msg->hex);
       uint16_t replaced_id = 0;
-      if (config_.enable_bsm_id_workaround)
+      if (config_.enable_psm_id_workaround)
       {
-        // CARMA specific messages signed under the BSM ID, so the signature is only valid with that ID
+        // CARMA specific messages signed under the PSM ID, so the signature is only valid with that ID
         const size_t payload = find_payload(signed_message);
         const uint16_t id = get_message_id(signed_message, payload);
         if (is_carma_message(id))
         {
           replaced_id = id;
-          set_message_id(signed_message, payload, BSM_ID);
+          set_message_id(signed_message, payload, PSM_ID);
         }
       }
 
-      validated_msg.content = sdk_client_->validate(signed_message);
+      validated_msg->content = sdk_client_->validate(signed_message);
 
       if (replaced_id != 0)
       {
-        set_message_id(validated_msg.content, 0, replaced_id);
+        set_message_id(validated_msg->content, 0, replaced_id);
       }
 
-      const auto type = MESSAGE_TYPES.find(get_message_id(validated_msg.content));
-      validated_msg.message_type = type != MESSAGE_TYPES.end() ? type->second : "Unknown";
+      // cpp_message chooses its decoder by message_type, and ignores types it does not know. The received message_type
+      // is not used, because the signature does not cover it
+      const auto entry = wave_config_.find(get_message_id(validated_msg->content));
+      validated_msg->message_type = entry != wave_config_.end() ? entry->second.name : "Unknown";
     }
     catch (const std::exception &e)
     {
       RCLCPP_WARN_STREAM_THROTTLE(get_logger(), *get_clock(), THROTTLE_MS,
-                                  "Dropped inbound message, unable to validate it: " << e.what());
+                                  "Dropped inbound " << msg->message_type << ", unable to validate it: " << e.what());
       return;
     }
-    validated_msg.header.stamp = now();
-    RCLCPP_INFO_STREAM(get_logger(), "Validated inbound " << validated_msg.message_type << ": "
-                                                          << to_hex(validated_msg.content));
-    inbound_binary_pub_->publish(validated_msg);
+    validated_msg->header = msg->header;
+    RCLCPP_INFO_STREAM(get_logger(),
+                       "Validated inbound " << validated_msg->message_type << ": " << to_hex(validated_msg->content));
+    inbound_binary_pub_->publish(std::move(validated_msg));
   }
 
 } // traffic_auth_adapter

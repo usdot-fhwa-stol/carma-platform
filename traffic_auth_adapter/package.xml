@@ -28,10 +28,11 @@
   <build_depend>ament_auto_cmake</build_depend>
 
   <depend>rclcpp</depend>
+  <depend>ament_index_cpp</depend>
   <depend>carma_ros2_utils</depend>
   <depend>rclcpp_components</depend>
   <depend>carma_driver_msgs</depend>
-  <depend>std_msgs</depend>
+  <depend>carma_msgs</depend>
   <depend>curl</depend>
   <depend>rapidjson</depend>
   
