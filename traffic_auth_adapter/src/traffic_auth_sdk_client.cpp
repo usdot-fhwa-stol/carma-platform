@@ -20,6 +20,8 @@
 #include <rapidjson/document.h>
 #include <rapidjson/pointer.h>
 
+#include <chrono>
+#include <cstdlib>
 #include <memory>
 
 namespace traffic_auth_adapter
@@ -47,18 +49,50 @@ namespace traffic_auth_adapter
       throw TrafficAuthSdkError("Invalid hex");
     }
 
-    // Reads the string at a JSON pointer, such as /status
-    std::string get_string(const std::string &json, const char *pointer)
+    // Reads the value at a JSON pointer, such as /status. The result is null if there is none
+    rapidjson::Document get_value(const std::string &json, const char *pointer)
     {
       rapidjson::Document document;
       document.Parse(json.c_str());
       const rapidjson::Value *value =
           document.HasParseError() ? nullptr : rapidjson::Pointer(pointer).Get(document);
-      if (!value || !value->IsString())
+      rapidjson::Document result;
+      if (value)
+      {
+        result.CopyFrom(*value, result.GetAllocator());
+      }
+      return result;
+    }
+
+    std::string get_string(const std::string &json, const char *pointer)
+    {
+      const rapidjson::Document value = get_value(json, pointer);
+      if (!value.IsString())
       {
         throw TrafficAuthSdkError(std::string("SDK reply has no ") + pointer);
       }
-      return value->GetString();
+      return value.GetString();
+    }
+
+    int64_t get_int64(const std::string &json, const char *pointer)
+    {
+      const rapidjson::Document value = get_value(json, pointer);
+      if (!value.IsInt64())
+      {
+        throw TrafficAuthSdkError(std::string("SDK reply has no ") + pointer);
+      }
+      return value.GetInt64();
+    }
+
+    // Current time in the format of an IEEE 1609.2 generationTime: microseconds since 2004-01-01, counting leap seconds.
+    // This uses the system clock instead of the ROS clock, because the SDK signs with the real time in simulation too
+    int64_t get_time64_now()
+    {
+      constexpr int64_t UNIX_TIME_OF_2004_S = 1072915200;
+      constexpr int64_t LEAP_SECONDS_SINCE_2004 = 5; // Must be updated if a new leap second is announced
+      const auto unix_time = std::chrono::system_clock::now().time_since_epoch();
+      return std::chrono::duration_cast<std::chrono::microseconds>(unix_time).count() -
+             (UNIX_TIME_OF_2004_S - LEAP_SECONDS_SINCE_2004) * 1000000;
     }
 
     size_t append_to_string(char *data, size_t size, size_t count, void *output)
@@ -83,8 +117,8 @@ namespace traffic_auth_adapter
     return bytes;
   }
 
-  TrafficAuthSdkClient::TrafficAuthSdkClient(const std::string &url, long timeout_ms)
-      : url_(url), timeout_ms_(timeout_ms)
+  TrafficAuthSdkClient::TrafficAuthSdkClient(const std::string &url, long timeout_ms, int max_message_age_s)
+      : url_(url), timeout_ms_(timeout_ms), max_message_age_s_(max_message_age_s)
   {
     // Must happen before curl is used by multiple threads
     curl_global_init(CURL_GLOBAL_DEFAULT);
@@ -114,6 +148,15 @@ namespace traffic_auth_adapter
     {
       throw TrafficAuthSdkError("SDK /validate returned status " + status);
     }
+
+    // The SDK accepts replayed messages until the certificate expires, so old messages must be rejected here
+    const int64_t age_us = get_time64_now() -
+        get_int64(reply, "/decodedMessage/content/signedData/tbsData/headerInfo/generationTime");
+    if (std::abs(age_us) > max_message_age_s_ * int64_t{1000000})
+    {
+      throw TrafficAuthSdkError("Message was signed " + std::to_string(age_us / 1000000) + " s ago. The limit is " +
+                                std::to_string(max_message_age_s_) + " s");
+    }
     return from_hex(get_string(
         reply, "/decodedMessage/content/signedData/tbsData/payload/data/content/unsecuredData"));
   }
@@ -129,6 +172,7 @@ namespace traffic_auth_adapter
     const std::string url = url_ + path;
     std::string reply;
     curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl.get(), CURLOPT_NOPROXY, "*"); // The SDK is local, so ignore http_proxy
     curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, timeout_ms_);
     curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L); // Required for timeouts in multithreaded programs
     curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, append_to_string);

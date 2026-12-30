@@ -41,7 +41,6 @@ include_directories(
 ament_auto_add_library(${node_lib} SHARED
         src/traffic_auth_adapter_node.cpp
         src/traffic_auth_sdk_client.cpp
-        src/wave_config.cpp
 )
 
 ament_auto_add_executable(${node_exec}
@@ -62,6 +61,18 @@ target_link_libraries(${node_exec}
 )
 
 # Testing
+if(BUILD_TESTING)
+
+  find_package(ament_lint_auto REQUIRED)
+  ament_lint_auto_find_test_dependencies() # This populates the ${${PROJECT_NAME}_FOUND_TEST_DEPENDS} variable
+
+  ament_add_gtest(test_traffic_auth_adapter test/test_traffic_auth_adapter.cpp)
+
+  ament_target_dependencies(test_traffic_auth_adapter ${${PROJECT_NAME}_FOUND_TEST_DEPENDS})
+
+  target_link_libraries(test_traffic_auth_adapter ${node_lib})
+
+endif()
 
 # Install
 ament_auto_package(

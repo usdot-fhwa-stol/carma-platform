@@ -1,4 +1,3 @@
 sdk_url: "http://127.0.0.1:8081" # Base URL of the TrafficAuth SDK HTTP service
-wave_config_path: "" # Path of the wave.json file with the name and PSID of each message type. Empty uses the one in this package
 request_timeout_ms: 1000 # Longest time to wait for a reply from the SDK, in milliseconds
-enable_psm_id_workaround: true # Sign CARMA specific messages (IDs 240-247) under the PSM message ID, because the SDK does not support their IDs
+max_message_age_s: 30 # Inbound messages which were signed longer ago than this are dropped, in seconds. Needs synchronized clocks

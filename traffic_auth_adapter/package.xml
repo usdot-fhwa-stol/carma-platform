@@ -16,8 +16,8 @@
 <package format="3">
   <name>traffic_auth_adapter</name>
   <version>1.0.0</version>
-  <description>The traffic_auth_adapter package signs outbound and validates inbound J2735 messages
-                through the TrafficAuth SDK</description>
+  <description>The traffic_auth_adapter package signs outbound TrafficControlRequests and validates
+                inbound TrafficControlMessages through the TrafficAuth SDK</description>
 
   <maintainer email="carma@dot.gov">carma</maintainer>
 
@@ -28,7 +28,6 @@
   <build_depend>ament_auto_cmake</build_depend>
 
   <depend>rclcpp</depend>
-  <depend>ament_index_cpp</depend>
   <depend>carma_ros2_utils</depend>
   <depend>rclcpp_components</depend>
   <depend>carma_driver_msgs</depend>

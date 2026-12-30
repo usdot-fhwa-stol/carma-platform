@@ -55,8 +55,9 @@ namespace traffic_auth_adapter
     /**
      * \param url Base URL of the SDK, such as http://127.0.0.1:8081
      * \param timeout_ms Longest time to wait for each reply, in milliseconds
+     * \param max_message_age_s validate() rejects messages which were signed longer ago than this, in seconds
      */
-    TrafficAuthSdkClient(const std::string &url, long timeout_ms);
+    TrafficAuthSdkClient(const std::string &url, long timeout_ms, int max_message_age_s);
 
     /**
      * \brief Get the state of the SDK. READY means that it can sign, NEED_CERTS that it has no certificates
@@ -76,7 +77,8 @@ namespace traffic_auth_adapter
     /**
      * \brief Validate a signed message
      * \return The UPER encoded J2735 MessageFrame which was signed
-     * \throws TrafficAuthSdkError if the message is not valid, or could not be checked
+     * \throws TrafficAuthSdkError if the message is not valid, was signed too long ago (or too far in the future), or
+     *         could not be checked
      */
     std::vector<uint8_t> validate(const std::vector<uint8_t> &signed_message) const;
 
@@ -86,6 +88,7 @@ namespace traffic_auth_adapter
 
     std::string url_;
     long timeout_ms_;
+    int max_message_age_s_;
   };
 
 } // traffic_auth_adapter
