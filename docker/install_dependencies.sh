@@ -35,6 +35,13 @@ while [[ $# -gt 0 ]]; do
 done
 
 
+# TEMPORARY: the AutonomouStuff apt repo returns 403 Forbidden, which makes
+# "apt update" fail. Remove its source until fixed (tracked in CAR-6176).
+for f in $(grep -rl "autonomoustuff" /etc/apt/sources.list.d/ 2>/dev/null || true); do
+      sudo rm -f "$f"
+done
+sudo sed -i '/autonomoustuff/d' /etc/apt/sources.list
+
 echo "Installing multiple object tracking dependencies"
 sudo ./src/multiple_object_tracking/scripts/install_dependencies.sh
 
