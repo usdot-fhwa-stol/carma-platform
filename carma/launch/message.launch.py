@@ -52,6 +52,9 @@ def generate_launch_description():
     bsm_generator_param_file = os.path.join(
         get_package_share_directory('bsm_generator'), 'config/parameters.yaml')
 
+    traffic_auth_adapter_param_file = os.path.join(
+        get_package_share_directory('traffic_auth_adapter'), 'config/parameters.yaml')
+
     vehicle_characteristics_param_file = LaunchConfiguration('vehicle_characteristics_param_file')
     declare_vehicle_characteristics_param_file_arg = DeclareLaunchArgument(
         name = 'vehicle_characteristics_param_file',
@@ -172,6 +175,25 @@ def generate_launch_description():
                     ("outbound_binary_msg", [ EnvironmentVariable('CARMA_INTR_NS', default_value=''), "/comms/outbound_binary_msg" ] ),
                 ],
                 parameters=[
+                    vehicle_config_param_file,
+                    global_params_override_file
+                ]
+            ),
+            ComposableNode(
+                package='traffic_auth_adapter',
+                plugin='traffic_auth_adapter::TrafficAuthAdapter',
+                name='traffic_auth_adapter_node',
+                extra_arguments=[
+                    {'use_intra_process_comms': True},
+                ],
+                remappings=[
+                    ("outbound_binary_msg", [ EnvironmentVariable('CARMA_INTR_NS', default_value=''), "/comms/outbound_binary_msg" ] ),
+                    ("signed_outbound_hex", [ EnvironmentVariable('CARMA_INTR_NS', default_value=''), "/comms/signed_outbound_hex" ] ),
+                    ("signed_inbound_hex", [ EnvironmentVariable('CARMA_INTR_NS', default_value=''), "/comms/signed_inbound_hex" ] ),
+                    ("inbound_binary_msg", [ EnvironmentVariable('CARMA_INTR_NS', default_value=''), "/comms/inbound_binary_msg" ] ),
+                ],
+                parameters=[
+                    traffic_auth_adapter_param_file,
                     vehicle_config_param_file,
                     global_params_override_file
                 ]

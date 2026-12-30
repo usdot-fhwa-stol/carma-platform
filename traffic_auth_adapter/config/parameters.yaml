@@ -1,0 +1,3 @@
+sdk_url: "http://127.0.0.1:8081" # Base URL of the TrafficAuth SDK HTTP service
+request_timeout_ms: 1000 # Longest time to wait for a reply from the SDK, in milliseconds
+max_message_age_s: 30 # Inbound messages which were signed longer ago than this are dropped, in seconds. Needs synchronized clocks

@@ -84,19 +84,17 @@ if [[ ! -z "$PACKAGES" ]]; then
     # https://stackoverflow.com/questions/50625619/why-doesnt-the-cut-command-work-for-a-docker-image-ls-command
     # Question Asker: Chris F
     # Question Answerer: Arount
-    MOST_RECENT_IMAGE_DATA=$(docker image ls --format '{{.Repository}} {{.Tag}} {{.ID}} {{.CreatedSince}}' | grep $IMAGE | tr -s ' ')
+    MOST_RECENT_IMAGE_DATA=$(docker image ls --format '{{.CreatedAt}}|{{.ID}}|{{.Repository}}:{{.Tag}}' \
+        | grep "/$IMAGE:" | sort -r | head -n 1)
 
     if [[ -z "$MOST_RECENT_IMAGE_DATA" ]]; then
         echo No prior image exists to use as base, an initial image must be built first before attempting incremental build.
         exit -1
     fi
 
-    MOST_RECENT_IMAGE_HASH=$(echo $MOST_RECENT_IMAGE_DATA | cut -d " " -f 3)
-    MOST_RECENT_IMAGE_ORG=$(echo $MOST_RECENT_IMAGE_DATA | cut -d " " -f 1 | cut -d "/" -f 1)
-    MOST_RECENT_IMAGE_TAG=$(echo $MOST_RECENT_IMAGE_DATA | cut -d " " -f 2)
-    MOST_RECENT_IMAGE_DATE=$(echo $MOST_RECENT_IMAGE_DATA | cut -d " " -f 4,5,6)
+    IFS='|' read -r MOST_RECENT_IMAGE_DATE MOST_RECENT_IMAGE_HASH MOST_RECENT_IMAGE_NAME <<< "$MOST_RECENT_IMAGE_DATA"
 
-    echo Using $MOST_RECENT_IMAGE_TAG $MOST_RECENT_IMAGE_HASH $MOST_RECENT_IMAGE_DATE as base for partial build...
+    echo "Using $MOST_RECENT_IMAGE_NAME $MOST_RECENT_IMAGE_HASH $MOST_RECENT_IMAGE_DATE as base for partial build..."
 
     sed -i "s|^FROM[[:space:]]*[^[:space:]]*|FROM $MOST_RECENT_IMAGE_HASH|I" ../Dockerfile
 
