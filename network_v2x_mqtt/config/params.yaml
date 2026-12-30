@@ -1,0 +1,13 @@
+network_v2x_mqtt_node:
+  ros__parameters:
+    broker_address: "mqtt.v2x.internal"
+    broker_port: 8883
+    client_id: "carma_network_v2x_mqtt"
+    username: "username"
+    password: "password"
+    ca_cert_path: "/workspaces/carma_ws/ca.crt"
+    qos: 1
+    keepalive_sec: 60
+    reconnect_interval_sec: 5
+    mqtt_publish_topic: "v2x/outbound"
+    mqtt_subscribe_topic: "v2x/inbound"
